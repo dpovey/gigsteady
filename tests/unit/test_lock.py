@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -67,3 +69,27 @@ def test_lock_unregistrable_gives_identity():
     g = (rng.random((20, H, W)) * 255).astype(np.uint8)  # pure noise, nothing to lock to
     r = analyse_lock(g)
     assert r.p.shape == (20, 4)
+
+
+def test_lock_path_parity_on_a_synthetic_shot():
+    """The reference-shot parity test (tests/regress) on a made-up shot: the shot list and motion path are in the
+    recorded formats, the frames are the scene moved so that the lock's correction is the recorded path."""
+    from fixture_io import find_shot, read_motion
+    syn = Path(__file__).resolve().parents[1] / "synthetic"
+    s = find_shot(syn / "shots.json", "LOCK_synth_a")
+    start, n, ref = read_motion(syn / "motion" / "LOCK_synth_a.csv")
+    assert (start, n) == (s["start"], s["n"])
+    base = scene(5)
+    rng = np.random.default_rng(6)
+    frames = []
+    for dx, dy in ref / 4:                              # 4K pixels -> 960-wide analysis pixels
+        f = cv2.warpAffine(base, to_matrix(-dx, -dy, 0.0, 1.0), (W, H), flags=cv2.INTER_CUBIC,
+                           borderMode=cv2.BORDER_REFLECT)
+        frames.append(np.clip((f + rng.normal(0, 0.01, f.shape)) * 200 + 20, 0, 255).astype(np.uint8))
+    r = analyse_lock(np.stack(frames))
+    assert r.good.all()
+    # Against ground truth (not the prototype's own output, as in the recorded test) the lock's subpixel bias reaches
+    # about 1.5 4K px on this path (measured 1.2-1.5 over scene seeds); a one-frame misalignment of shot list and path
+    # would read about 5 px, a sign error tens of px.
+    err = np.abs(centred(r.p[:, :2] * 4) - centred(ref))
+    assert err.max() < 2.0, err.max()

@@ -13,7 +13,7 @@ with ORB features and a RANSAC similarity, then looks at the pair across each ov
   overlay boundary from a crop jump: such a failure needs a look.
 
 On the six delivered songs it was built against, it flags song 1 at 3:02.0 (record 38900, x1.098)
-and nothing else (tests/fixtures/boundaries).
+and nothing else (the recorded fixtures behind tests/unit/test_boundaries.py).
 
 usage: gigsteady eval boundaries <render> --record-in N --overlays <place_state.json | manifest.json | shots.json>
        [--pairs cache.csv] [--fps 25]

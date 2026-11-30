@@ -124,7 +124,7 @@ not, jumped 10%. Three rules in `src/gigsteady/edits.py` and `gigsteady eval bou
   the scale step across every overlay boundary from the pixels and fails (exit 1) on a 2-30% step where both sides
   show the same picture. Bigger steps are deliberate wide/tight cuts and pass; an editor's own small punch-in at an
   overlay boundary also fails and needs a look. On six delivered songs it fails the one jump and nothing else
-  (`tests/fixtures/boundaries`).
+  (recorded fixtures, see Tests; `tests/synthetic/boundaries.json` has one made-up case per rule).
 - **Check the edges.** `gigsteady eval overlays <job> --state <job>/place_state.json` samples frames from each overlay,
   measures it as rendered and as placed (the item's zoom, rotation, pan and tilt), and fails an overlay when any one
   border has a black edge: picture that is black and unchanged in every sampled frame, along at least a tenth of the
@@ -170,6 +170,11 @@ An OpenFX plugin front end is being explored: [docs/OFX-EXPLORATION.md](docs/OFX
 uv run pytest                      # unit tests, synthetic clips, ~20 s
 uv run pytest -m footage           # regression tests against the author's footage; they skip unless the media is found
 ```
+
+Tests marked `records` read the author's recorded fixtures (boundary measurements of delivered songs, shot lists,
+prototype motion paths), which are moving from `tests/fixtures` to a private records checkout
+(`$BOTTB_RECORDS/gigsteady/tests/fixtures`), and skip when they are absent; `tests/synthetic/` holds made-up fixtures in the same formats, so the rules stay covered without them
+(`tests/recordpaths.py`).
 
 The footage tests read their media from `GIGSTEADY_MEDIA_SYD26` (folder holding `PHOTOPIT_ROAMING/` and
 `STATIC DESKCAM/`), `GIGSTEADY_MEDIA_BOTTB` (folder holding `Footage/CAM A (Roaming)/`), `GIGSTEADY_PROTO`

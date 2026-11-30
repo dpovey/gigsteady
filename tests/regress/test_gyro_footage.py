@@ -1,5 +1,5 @@
-"""Gyro on the roaming FX3 test clip (C5691): ranged dump = prototype full dump; T1/T3 fused paths = prototype."""
-import csv
+"""Gyro on the roaming FX3 test clip (C5691): ranged dump = prototype full dump; T1/T3 fused paths = prototype
+(records repo)."""
 from pathlib import Path
 
 import numpy as np
@@ -7,11 +7,13 @@ import pytest
 
 from gigsteady.gyro import cache
 from gigsteady.pipeline import Options, analyse
+from fixture_io import read_motion
 from media import bottb, proto
+from recordpaths import records_path
 
 SRC = str(bottb("Footage/CAM A (Roaming)/C5691.MP4"))
 PROTO = proto()
-FIX = Path(__file__).parent.parent / "fixtures/proto_paths"
+FIX = records_path("tests/fixtures/proto_paths")
 pytestmark = [pytest.mark.footage, pytest.mark.skipif(not Path(SRC).exists(), reason="set GIGSTEADY_MEDIA_BOTTB to the folder holding Footage/")]
 
 
@@ -26,10 +28,11 @@ def test_cache_matches_full_dump():
     assert np.abs(d["imu"][:, 0] - f[:, 0]).max() < 0.05
 
 
+@pytest.mark.records
+@pytest.mark.skipif(not FIX.is_dir(), reason=f"recorded motion paths not found at {FIX}")
 @pytest.mark.parametrize("name,start", [("T1_fused_l1", 13300), ("T3_fused_l1", 15400)])
 def test_fused_track_parity(name, start):
     a = analyse(SRC, start, 350, Options(mode="track"))
-    rows = list(csv.DictReader((FIX / f"{name}.csv").open()))
-    ref = np.array([[float(r["dx_4k"]), float(r["dy_4k"])] for r in rows])
+    _, _, ref = read_motion(FIX / f"{name}.csv")
     assert a["report"]["gyro"] == "used" and a["report"]["r2"] >= 0.84 and a["report"]["ibis"]
     assert np.abs(a["p"][:, :2] * a["k"] - ref).max() < 0.5

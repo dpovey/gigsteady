@@ -1,0 +1,16 @@
+[
+ {
+  "name": "LOCK_synth_a",
+  "src": "synthetic/card1/clip0001.MP4",
+  "start": 5000,
+  "n": 80,
+  "rec_start": 12000
+ },
+ {
+  "name": "LOCK_synth_b",
+  "src": "synthetic/card1/clip0002.MP4",
+  "start": 200,
+  "n": 40,
+  "rec_start": 13000
+ }
+]

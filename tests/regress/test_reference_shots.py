@@ -1,6 +1,5 @@
-"""Reference shots with known results (pit-stabilise README). Needs the media drives: pytest -m footage."""
-import csv
-import json
+"""Reference shots with known results (pit-stabilise README). Needs the media drives: pytest -m footage, and the
+recorded shot lists and prototype paths (records repo)."""
 from pathlib import Path
 
 import numpy as np
@@ -11,19 +10,23 @@ from gigsteady.lock import analyse_lock
 from gigsteady.pipeline import Options, stabilise
 from gigsteady.probe import probe
 from gigsteady.track import analyse_track
+from fixture_io import find_shot, read_motion
 from media import dev_dir, local, syd26
+from recordpaths import records_path
 
-FIX = Path(__file__).parent.parent / "fixtures"
+FIX = records_path("tests/fixtures")
 SD = str(syd26("STATIC DESKCAM/3O1A7144.MP4"))
 PIT = str(syd26("PHOTOPIT_ROAMING/0V6A0922.MP4"))
 pytestmark = [pytest.mark.footage, pytest.mark.skipif(not Path(SD).exists(), reason="set GIGSTEADY_MEDIA_SYD26 to the folder holding STATIC DESKCAM/")]
+needs_records = pytest.mark.skipif(not (FIX / "proto_paths").is_dir(), reason=f"recorded fixtures not found at {FIX}")
 
 
 def proto(name):
-    rows = list(csv.DictReader((FIX / "proto_paths" / f"{name}.csv").open()))
-    return int(rows[0]["frame"]), len(rows), np.array([[float(r["dx_4k"]), float(r["dy_4k"])] for r in rows])
+    return read_motion(FIX / "proto_paths" / f"{name}.csv")
 
 
+@pytest.mark.records
+@needs_records
 @pytest.mark.parametrize("name", ["SD_unstab_308139", "SD_render8", "SD_render7", "SD_unstab_320904"])
 def test_lock_path_parity(name):
     start, n, ref = proto(name)
@@ -31,10 +34,12 @@ def test_lock_path_parity(name):
     assert np.abs(r.p[:, :2] * 4 - ref).max() < 0.5
 
 
+@pytest.mark.records
+@needs_records
 @pytest.mark.parametrize("name,shots,smoother", [("PP_rec297197", "v2_photopit_shots.json", "gauss"),
                                                  ("HARD00_src26401", "pit_hard_shots.json", "l1")])
 def test_track_path_parity(name, shots, smoother):
-    s = next(x for x in json.loads((FIX / shots).read_text()) if x["name"] == name)
+    s = find_shot(FIX / shots, name)
     _, _, ref = proto(name)
     src = local(s["src"])
     c = probe(src)

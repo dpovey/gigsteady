@@ -1,8 +1,9 @@
 """Rule (c): the render check flags a zoom step at an overlay boundary where both sides show the same picture.
 
-The fixtures are measured pair rows (scale, inliers) around every overlay boundary of six delivered songs. Only
-song 1 at 3:02.0 (record 38900, x1.098) should fail: song 5's seven wide/tight cuts are
-deliberate (x0.42-0.52, x2.3-2.4) and no other boundary steps."""
+The synthetic fixture (tests/synthetic/boundaries.json) has one case per rule. The recorded fixtures are measured pair
+rows (scale, inliers) around every overlay boundary of six delivered songs, kept in the records repo: only song 1 at
+3:02.0 (record 38900, x1.098) should fail; song 5's seven wide/tight cuts are deliberate (x0.42-0.52, x2.3-2.4) and
+no other boundary steps. Those tests carry the `records` marker and skip when the records are absent."""
 import json
 import subprocess
 from pathlib import Path
@@ -10,18 +11,42 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from fixture_io import load_boundaries
 from gigsteady.eval import boundaries as bd
+from recordpaths import records_path
 
-FIX = Path(__file__).resolve().parents[1] / "fixtures" / "boundaries"
+SYNTH = Path(__file__).resolve().parents[1] / "synthetic" / "boundaries.json"
+FIX = records_path("tests/fixtures/boundaries")
 
 
 def load(name):
-    d = json.loads((FIX / f"{name}.json").read_text())
-    pairs = {int(k): (v[0] if v[0] is not None else float("nan"), v[1]) for k, v in d["pairs"].items()}
-    return d, pairs
+    return load_boundaries(FIX / f"{name}.json")
+
+
+def test_synthetic_render_fails_only_the_zoom_jumps():
+    d, pairs = load_boundaries(SYNTH)
+    rows = bd.check(pairs, d["record_in"], d["overlays"])
+    by = {r["record"]: r for r in rows}
+    fails = [(r["record"], r["step"]) for r in rows if r["fail"]]
+    assert [f[0] for f in fails] == [1100, 1520]                       # x1.10 through-edit, x1/1.08 punch-out
+    assert fails[0][1] == pytest.approx(1.10, abs=0.01) and fails[1][1] == pytest.approx(1 / 1.08, abs=0.01)
+    assert not by[1180]["same_picture"] and not by[1250]["same_picture"]  # cuts to and from another camera
+    assert by[1300]["step"] == pytest.approx(1.01, abs=0.005)           # under the noise floor
+    assert by[1450]["step"] == pytest.approx(1.0, abs=0.005)            # slow camera zoom cancels out
+    assert by[1460]["step"] is None and by[1597]["step"] is None        # no registration; too few neighbours
+    assert 1650 not in by                                                # past the end of the render
+
+
+def test_synthetic_deliberate_wide_tight_cuts_are_same_picture_but_pass():
+    d, pairs = load_boundaries(SYNTH)
+    big = [r for r in bd.check(pairs, d["record_in"], d["overlays"]) if r["same_picture"] and r["step"]
+           and abs(np.log(r["step"])) > bd.STEP_MAX]
+    assert [(r["record"], r["fail"]) for r in big] == [(1350, False), (1400, False)]
 
 
 @pytest.mark.parametrize("song", ["song1", "song2", "song3", "song4", "song5", "song6"])
+@pytest.mark.records
+@pytest.mark.skipif(not FIX.is_dir(), reason=f"recorded boundary fixtures not found at {FIX}")
 def test_six_deliveries(song):
     d, pairs = load(song)
     rows = bd.check(pairs, d["record_in"], d["overlays"])
@@ -33,6 +58,8 @@ def test_six_deliveries(song):
         assert fails == []
 
 
+@pytest.mark.records
+@pytest.mark.skipif(not FIX.is_dir(), reason=f"recorded boundary fixtures not found at {FIX}")
 def test_deliberate_wide_tight_cuts_are_same_picture_but_pass():
     d, pairs = load("song5")
     big = [r for r in bd.check(pairs, d["record_in"], d["overlays"]) if r["same_picture"] and r["step"]

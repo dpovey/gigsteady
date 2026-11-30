@@ -1,0 +1,97 @@
+"""The records seam (tests/recordpaths.py) and the guard that keeps records out of this public repo."""
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import recordpaths as rp
+
+REPO = rp.REPO
+DRIVE = "/Volumes/" + "BOTTB"      # split so this file doesn't match itself
+# Tracked files that held the drive path on 2026-11-30 (5 files). The three shot lists are records and leave the
+# repo at cutover; media.py maps recorded paths to env roots; test_no_personal_paths.py tests that mapping.
+DRIVE_PATH_ALLOWED = {
+    "tests/fixtures/pit_hard_shots.json",
+    "tests/fixtures/v2_photopit_shots.json",
+    "tests/fixtures/v2_staticdesk_shots.json",
+    "tests/regress/media.py",
+    "tests/unit/test_no_personal_paths.py",
+}
+
+
+def _git(*args) -> list[str]:
+    r = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True)
+    if r.returncode not in (0, 1):
+        raise RuntimeError(r.stderr)
+    return [x for x in r.stdout.split("\n") if x]
+
+
+def _in_git_checkout() -> bool:
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=REPO, capture_output=True, text=True)
+    return r.returncode == 0 and Path(r.stdout.strip()).resolve() == REPO.resolve()
+
+
+needs_git = pytest.mark.skipif(not _in_git_checkout(), reason="not a git checkout: tracked files cannot be listed")
+
+
+@needs_git
+def test_no_moved_record_path_is_tracked_after_cutover():
+    if not rp.cutover():
+        pytest.skip("before cutover the records are tracked at their in-repo paths")
+    tracked = _git("ls-files", "--", *rp.MOVED)
+    assert not tracked, f"records tracked after cutover: {tracked[:10]}"
+
+
+@needs_git
+def test_no_tracked_link_into_the_records_repo():
+    links = [line.split("\t", 1)[1] for line in _git("ls-files", "-s") if line.startswith("120000 ")]
+    bad = [f for f in links if "bottb-records" in os.readlink(REPO / f)
+           or Path(os.path.realpath(REPO / f)).is_relative_to(rp.records_root().resolve())]
+    assert not bad, f"tracked links into the records repo (they belong in .gitignore): {bad}"
+
+
+@needs_git
+def test_no_answer_key_is_tracked():
+    assert not [f for f in _git("ls-files") if "DO_NOT_SHOW" in f]
+
+
+@needs_git
+def test_no_new_file_names_the_media_drive():
+    found = set(_git("grep", "-l", "-F", "-e", DRIVE))
+    assert found <= DRIVE_PATH_ALLOWED, f"new files name {DRIVE}: {sorted(found - DRIVE_PATH_ALLOWED)}"
+
+
+def test_before_cutover_records_are_read_in_place(monkeypatch):
+    monkeypatch.delenv("RECORDS_CUTOVER", raising=False)
+    monkeypatch.setattr(rp, "RECORDS_CUTOVER", False)
+    monkeypatch.setenv("BOTTB_RECORDS", "/nonexistent")
+    assert rp.records_path("tests/fixtures/boundaries") == REPO / "tests/fixtures/boundaries"
+
+
+def test_after_cutover_records_are_read_from_the_records_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDS_CUTOVER", "1")
+    monkeypatch.setenv("BOTTB_RECORDS", str(tmp_path / "rec"))
+    monkeypatch.setattr(rp, "REPO", tmp_path / "repo")
+    (tmp_path / "repo").mkdir()
+    assert rp.records_path("tests/fixtures/x") == tmp_path / "rec/gigsteady/tests/fixtures/x"
+    monkeypatch.delenv("BOTTB_RECORDS")
+    assert rp.records_root() == Path.home() / "src/personal/bottb-records"
+
+
+def test_after_cutover_a_stale_in_repo_copy_raises_and_a_link_is_fine(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDS_CUTOVER", "1")
+    monkeypatch.setenv("BOTTB_RECORDS", str(tmp_path / "rec"))
+    monkeypatch.setattr(rp, "REPO", tmp_path / "repo")
+    target = tmp_path / "rec/gigsteady/tests/fixtures"
+    target.mkdir(parents=True)
+    (tmp_path / "repo/tests/fixtures").mkdir(parents=True)
+    with pytest.raises(rp.StaleRecordsCopy, match="not a link"):
+        rp.records_path("tests/fixtures/boundaries")
+    (tmp_path / "repo/tests/fixtures").rmdir()
+    (tmp_path / "repo/tests/fixtures").symlink_to(target)            # the state wave 3 leaves behind
+    assert rp.records_path("tests/fixtures/boundaries") == target / "boundaries"
+    (tmp_path / "repo/tests/fixtures").unlink()
+    (tmp_path / "repo/tests/fixtures").symlink_to(tmp_path)          # a link to somewhere else is stale too
+    with pytest.raises(rp.StaleRecordsCopy):
+        rp.records_path("tests/fixtures/boundaries")
