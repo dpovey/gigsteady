@@ -16,7 +16,7 @@ tl = p.GetCurrentTimeline()
 st = tl.GetStartFrame()
 io = tl.GetMarkInOut().get("video", {})
 a, b = (st + io["in"], st + io["out"] + 1) if "in" in io else (st, tl.GetEndFrame())
-out = {"timeline": tl.GetName(), "range": [a, b], "items": []}
+out = {"timeline": tl.GetName(), "timeline_id": tl.GetUniqueId(), "range": [a, b], "items": []}
 for t in range(1, tl.GetTrackCount("video") + 1):
     for it in tl.GetItemListInTrack("video", t) or []:
         if it.GetEnd() <= a or it.GetStart() >= b:
