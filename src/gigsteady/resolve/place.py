@@ -1,10 +1,24 @@
-"""Place a finished job's outputs on a DUPLICATE of a cut timeline; the original timeline is never changed.
+"""Place a finished job's outputs on a Resolve timeline, in one of two modes, and undo it.
 
-Each step is one change, read back before the next; the first mismatch stops the run (raise Mismatch). Everything
-created (timeline, track, bin, media pool items, timeline items) is recorded in <job>/place_state.json so undo()
-removes exactly that. Resolve 21.1 facts relied on: AddTrack only adds at the top; AppendToTimeline's endFrame is
-exclusive; AddTrack/ImportMedia/AppendToTimeline can clear In/Out and move the playhead (saved and restored);
-GetIsTrackEnabled/GetIsTrackLocked read False on a timeline that isn't the current one (read them while it is).
+- **Duplicate** (Placer): on a DUPLICATE of a cut timeline, with a new V2 for the overlays; the original timeline is
+  never changed. undo() deletes the duplicate and the bin, so it can never remove anyone else's media.
+- **Existing track** (TrackPlacer): on an existing, unlocked video track of the CURRENT timeline, found by name, with
+  no duplicate, so the timeline's unique id (which other work may guard on) stays. The caller names the timeline's
+  unique id and the run refuses on any other; it refuses a missing or locked track, track 1, and a track with
+  anything already in an overlay's span. undo_track() deletes exactly the items it created (by unique id) from that
+  track and puts back the zooms its crop matches changed. A before/after snapshot of the whole timeline is diffed and
+  written to the job; any change outside the target track, other than the crop matches' V1 zooms, stops the run.
+
+Both modes run the same per-shot steps (Placement.place_shot, Placement.crop_match): append with an exclusive
+endFrame, colour group, CopyGrades with LUT and CDL read-back (and a SetCDL fallback, copy_grade), the composed
+transform, then the crop matches. Each step is one change, read back before the next; the first mismatch stops the
+run (raise Mismatch). Everything created is recorded in the job's state file as it is made.
+
+Resolve 21.1 facts relied on: AddTrack only adds at the top; AppendToTimeline's endFrame is exclusive and it places
+on the current timeline; AddTrack/ImportMedia/AppendToTimeline can clear In/Out and move the playhead (saved and
+restored); GetIsTrackEnabled/GetIsTrackLocked read False on a timeline that isn't the current one (read them while it
+is); CopyGrades can return without carrying a node's CDL (seen on two songs, on 6 of 6 graded overlays on one), which
+TimelineItem.SetCDL from the original's GetCDL repairs.
 """
 from __future__ import annotations
 
@@ -13,6 +27,8 @@ import json
 from pathlib import Path
 
 from ..edits import matched_zoom, overlay_zoom
+
+TRANSFORM_KEYS = ("ZoomX", "ZoomY", "RotationAngle", "Pan", "Tilt")
 
 
 class Mismatch(RuntimeError):
@@ -89,28 +105,104 @@ def group_for(original_group: str | None, angle: str, groups: list[str]) -> tupl
     return None, "none"
 
 
+def _cdl_key(c) -> tuple | None:
+    """A node's CDL as numbers, so "1 1 1" and "1.000000 1.000000 1.000000" compare equal. None for a node with no
+    CDL (GetCDL returning None or {})."""
+    if not c:
+        return None
+    out = []
+    for k in ("Slope", "Offset", "Power", "Saturation"):
+        v = c.get(k)
+        if v is None:
+            out.append(None)
+            continue
+        try:
+            out.append(tuple(round(float(x), 6) for x in str(v).split()))
+        except ValueError:
+            out.append(str(v))
+    return tuple(out)
+
+
+def cdl_diff(orig, new, nodes: int) -> list[int]:
+    """Nodes (1-based) whose CDL differs between orig and new."""
+    return [i for i in range(1, nodes + 1) if _cdl_key(orig.GetCDL(i)) != _cdl_key(new.GetCDL(i))]
+
+
 def cdl_matches(orig, new, nodes: int) -> bool:
     """CopyGrades read-back for CDL grades (LUT paths alone don't show a CDL): every node's GetCDL equal. True when
     the API has no GetCDL (older Resolve)."""
     if not callable(getattr(orig, "GetCDL", None)):
         return True
-    return all(orig.GetCDL(i) == new.GetCDL(i) for i in range(1, nodes + 1))
+    return not cdl_diff(orig, new, nodes)
 
 
-class Placer:
-    def __init__(self, resolve, job: Path, master_name: str, dup_name: str, log=print):
+def cdl_args(node: int, c: dict) -> dict:
+    """SetCDL's argument from a GetCDL result: every value a string, NodeIndex included."""
+    return {"NodeIndex": str(node), "Slope": str(c["Slope"]), "Offset": str(c["Offset"]), "Power": str(c["Power"]),
+            "Saturation": str(c["Saturation"])}
+
+
+def copy_grade(orig, new, name: str, log=print) -> str:
+    """CopyGrades orig -> new, read back node count and LUTs, then the CDLs. When CopyGrades didn't carry a CDL, set
+    each node's CDL on new from orig's GetCDL (nodes with no CDL are left alone) and read back again; stop only if it
+    still differs. Returns how the CDL got there: "CopyGrades", "SetCDL fallback", or "unchecked (no GetCDL)"."""
+    orig.CopyGrades([new])
+    og, ng = orig.GetNodeGraph(), new.GetNodeGraph()
+    n = og.GetNumNodes()
+    check(n == ng.GetNumNodes() and all(og.GetLUT(i) == ng.GetLUT(i) for i in range(1, n + 1)),
+          f"{name}: grade read-back (LUTs)")
+    if not callable(getattr(orig, "GetCDL", None)):
+        return "unchecked (no GetCDL)"
+    bad = cdl_diff(orig, new, n)
+    if not bad:
+        return "CopyGrades"
+    check(callable(getattr(new, "SetCDL", None)),
+          f"{name}: CopyGrades left the CDL different on nodes {bad} and this Resolve has no SetCDL")
+    log(f"{name}: CopyGrades didn't carry the CDL on nodes {bad}; setting it from the original")
+    for i in bad:
+        c = orig.GetCDL(i)
+        if c:              # a node with no CDL on the original: nothing to set (a CDL on the new one stays a mismatch)
+            new.SetCDL(cdl_args(i, c))
+    still = cdl_diff(orig, new, n)
+    check(not still, f"{name}: CDL read-back after the SetCDL fallback differs on nodes {still}: "
+                     f"{[orig.GetCDL(i) for i in still]} vs {[new.GetCDL(i) for i in still]}")
+    return "SetCDL fallback"
+
+
+def save_view(tl) -> dict:
+    return {"timeline": tl.GetName(), "timeline_id": tl.GetUniqueId(), "playhead": tl.GetCurrentTimecode(),
+            "inout": tl.GetMarkInOut()}
+
+
+def restore_view(tl, view: dict, log=print) -> None:
+    """Put back a timeline's In/Out and playhead (the caller makes tl current first)."""
+    io = view["inout"].get("video", {})
+    if "in" in io and "out" in io:
+        tl.SetMarkInOut(io["in"], io["out"])
+    elif tl.GetMarkInOut().get("video") and callable(getattr(tl, "ClearMarkInOut", None)):
+        tl.ClearMarkInOut()
+    tl.SetCurrentTimecode(view["playhead"])
+    check(tl.GetCurrentTimecode() == view["playhead"], f"restore: playhead {tl.GetCurrentTimecode()}")
+    check(tl.GetMarkInOut().get("video", {}) == io, f"restore: In/Out {tl.GetMarkInOut()}")
+    log("restored", view["timeline"], view["playhead"], io)
+
+
+class Placement:
+    """What both modes share: the state file, and the per-shot steps."""
+    STATE = "place_state.json"
+
+    def __init__(self, resolve, job: Path, log=print):
         self.r, self.job, self.log = resolve, Path(job), log
         self.p = resolve.GetProjectManager().GetCurrentProject()
         self.mp = self.p.GetMediaPool()
-        self.master_name, self.dup_name = master_name, dup_name
-        self.state_p = self.job / "place_state.json"
+        self.state_p = self.job / self.STATE
         if self.state_p.exists():
             old = json.loads(self.state_p.read_text())
             check("undone" in old, f"{self.state_p} records a placement that hasn't been undone; refusing to place again")
-            self.state_p.rename(self.state_p.with_name(f"place_state.undone-{old['undone'][:19].replace(':', '')}.json"))
-        self.state = {
-            "project": self.p.GetName(), "master": master_name, "duplicate": dup_name, "created": {}, "placed": [],
-            "skipped": [], "started": dt.datetime.now().isoformat()}
+            self.state_p.rename(self.state_p.with_name(
+                f"{self.state_p.stem}.undone-{old['undone'][:19].replace(':', '')}.json"))
+        self.state = {"project": self.p.GetName(), "created": {"items": []}, "placed": [], "skipped": [],
+                      "crop_matched": [], "started": dt.datetime.now().isoformat()}
 
     def save(self) -> None:
         self.state_p.write_text(json.dumps(self.state, indent=1))
@@ -118,14 +210,136 @@ class Placer:
     def guard(self) -> None:
         check(not self.p.IsRenderingInProgress(), "a render is in progress")
 
+    def skip_editor_rows(self, manifest: list[dict]) -> list[dict]:
+        """Record the through-edit parts left to the editor; return the rows to place (status ok)."""
+        for m in manifest:
+            if m["status"] == "editor":   # a through-edit part that can't be placed by script: the editor places it
+                self.state["skipped"].append({"name": m["name"], "record_start": m["record_start"],
+                                              "reason": f"through-edit part ({m.get('editor_why') or 'editor'}): place by hand"})
+        return [m for m in manifest if m["status"] == "ok"]
+
+    def place_shot(self, tl, track: int, m: dict, v1: dict, by_path: dict, frame: tuple[int, int],
+                   skip_dynamic_zoom: bool = True) -> dict | None:
+        """One overlay: append on `track` of the current timeline tl, colour group, grade (copy_grade), transform.
+        Returns its placed record (also appended to the state), or None when skipped for Dynamic Zoom."""
+        orig = v1.get((m["record_start"], m["record_end"]))
+        check(orig is not None and orig.GetName().endswith(m["angle"]), f"{m['name']}: original not found on V1")
+        props = orig.GetProperty() or {}
+        # a merged through-edit assumed no part had Dynamic Zoom; one that has it now would leave a crop jump
+        check(not (m.get("part_of") and props.get("DynamicZoomEnabled")),
+              f"{m['name']}: through-edit part at {m['record_start']} has Dynamic Zoom; rebuild the shot list")
+        if skip_dynamic_zoom and props.get("DynamicZoomEnabled"):
+            self.state["skipped"].append({"name": m["name"], "reason": "dynamic zoom on the original"})
+            self.save()
+            self.log(m["name"], "skipped (dynamic zoom)")
+            return None
+        new = self.mp.AppendToTimeline([{"mediaPoolItem": by_path[m["output"]], "startFrame": m["place_start"],
+                                         "endFrame": m["place_end"], "recordFrame": m["record_start"],
+                                         "trackIndex": track, "mediaType": 1}]) or []
+        check(len(new) == 1, f"{m['name']}: append returned {len(new)} items")
+        it = new[0]
+        self.state["created"]["items"].append(it.GetUniqueId())
+        self.save()
+        check((it.GetStart(), it.GetEnd(), it.GetLeftOffset()) == (m["record_start"], m["record_end"], m["place_start"]),
+              f"{m['name']}: placed at {(it.GetStart(), it.GetEnd(), it.GetLeftOffset())}")
+        og0 = orig.GetColorGroup()
+        groups = {x.GetName(): x for x in (self.p.GetColorGroupsList() or [])}
+        gname, how = group_for(og0.GetName() if og0 else None, m["angle"], list(groups))
+        g = og0 or groups.get(gname)
+        if how == "angle name":
+            self.log(f"{m['name']}: original reports no colour group; joined group {gname!r} by angle name")
+        if g is not None:
+            it.AssignToColorGroup(g)
+            check(it.GetColorGroup() is not None and it.GetColorGroup().GetName() == g.GetName(),
+                  f"{m['name']}: colour group")
+        cdl_how = copy_grade(orig, it, m["name"], self.log)
+        if cdl_how.startswith("unchecked") and not self.state.get("cdl_check_skipped"):
+            self.state["cdl_check_skipped"] = True
+            self.log("this Resolve has no TimelineItem.GetCDL: grade read-back compares LUTs only")
+        ng = it.GetNodeGraph()
+        angle = m.get("angle_transform") or {}
+        stab = float(m.get("stab_zoom") or 1.0)
+        tr = compose(angle, {k: props.get(k) for k in TRANSFORM_KEYS if props.get(k) is not None}, stab, frame)
+        for k, v in tr.items():
+            if abs((it.GetProperty(k) or 0) - v) > 1e-4:
+                it.SetProperty(k, v)
+                check(abs(it.GetProperty(k) - v) < 1e-3, f"{m['name']}: {k} read back {it.GetProperty(k)} != {v}")
+        angle_zoom = (angle.get("zoom") or (1.0, 1.0))[0]
+        extra = cover_extra(tr["ZoomX"], (props.get("ZoomX") or 1.0) * angle_zoom, stab)
+        if extra > 1.001:
+            self.log(f"{m['name']}: {100 * (extra - 1):.1f}% tighter from covering its rotation, pan and tilt "
+                     "(on top of the stabiliser's crop)")
+        rec = {"name": m["name"], "record_start": m["record_start"], "record_end": m["record_end"],
+               "item": it.GetUniqueId(), "cover_extra": round(extra, 4), "group_by": how, "cdl_how": cdl_how,
+               "editor_zoom": props.get("ZoomX", 1.0), "stab_zoom": m.get("stab_zoom"), "angle_zoom": angle_zoom,
+               "original": orig.GetUniqueId(), "nodes": ng.GetNumNodes(),
+               "lut": ng.GetLUT(1) if ng.GetNumNodes() else None, "group": g.GetName() if g else None, "transform": tr}
+        self.state["placed"].append(rec)
+        self.state["cdl_fallbacks"] = sum(x["cdl_how"] == "SetCDL fallback" for x in self.state["placed"])
+        self.save()
+        self.log(m["name"], "placed", tr, f"CDL by {cdl_how}")
+        return rec
+
+    def crop_match(self, v1: dict) -> None:
+        """Rule (b): an unstabilised item showing the same picture across a through-edit takes the overlay's crop,
+        only beside an overlay placed in this run, never on a Dynamic Zoom item (logged for the editor)."""
+        cm_p = self.job / "crop_matches.json"
+        placed = {(x["record_start"], x["record_end"]): x for x in self.state["placed"]}
+        for c in json.loads(cm_p.read_text()) if cm_p.exists() else []:
+            ov = placed.get((c["overlay_record_start"], c["overlay_record_end"]))
+            rec = {**c}
+            if ov is None:
+                rec["result"] = "skipped: overlay not placed"
+            elif c.get("dynamic_zoom"):
+                rec["result"] = "editor: Dynamic Zoom item, match its crop by hand"
+            else:
+                it = v1.get((c["record_start"], c["record_end"]))
+                check(it is not None and it.GetName().endswith(c["angle"]), f"crop match {c['record_start']}: item not found")
+                check(not it.GetProperty("DynamicZoomEnabled"), f"crop match {c['record_start']}: has Dynamic Zoom")
+                was = {k: it.GetProperty(k) or 1.0 for k in ("ZoomX", "ZoomY")}
+                want = matched_zoom(was["ZoomX"], ov["editor_zoom"] or 1.0, ov["transform"]["ZoomX"],
+                                    float(ov["stab_zoom"] or 1.0), ov["angle_zoom"] or 1.0)
+                if want is None:
+                    rec["result"] = "unchanged: editor zooms differ, or already matching"
+                else:
+                    rec.update(result="matching", was=was, zoom=round(want, 6), item=it.GetUniqueId())
+                    self.state["crop_matched"].append(rec)
+                    self.save()      # recorded before the change, so an undo after a stop can put it back
+                    for k in ("ZoomX", "ZoomY"):
+                        it.SetProperty(k, round(want, 6))
+                        check(abs(it.GetProperty(k) - want) < 1e-3, f"crop match {c['record_start']}: {k} {it.GetProperty(k)} != {want}")
+                    rec["result"] = "matched"
+                    self.save()
+                    self.log(f"crop match {c['record_start']} beside {c['overlay']}: matched")
+                    continue
+            self.state["crop_matched"].append(rec)
+            self.save()
+            self.log(f"crop match {c['record_start']} beside {c['overlay']}: {rec['result']}")
+
+    def summary(self) -> str:
+        return (f"placed={len(self.state['placed'])} skipped={len(self.state['skipped'])} "
+                f"cdl_fallback={self.state.get('cdl_fallbacks', 0)}")
+
+
+def frame_of(tl) -> tuple[int, int]:
+    return int(tl.GetSetting("timelineResolutionWidth") or 3840), int(tl.GetSetting("timelineResolutionHeight") or 2160)
+
+
+class Placer(Placement):
+    """Duplicate mode: see the module docstring."""
+
+    def __init__(self, resolve, job: Path, master_name: str, dup_name: str, log=print):
+        super().__init__(resolve, job, log)
+        self.master_name, self.dup_name = master_name, dup_name
+        self.state.update(master=master_name, duplicate=dup_name)
+
     def run(self, manifest: list[dict], skip_dynamic_zoom: bool = True) -> dict:
         self.guard()
         master = find_timeline(self.p, self.master_name)
         check(master is not None, f"no timeline {self.master_name}")
         check(find_timeline(self.p, self.dup_name) is None, f"timeline {self.dup_name} already exists")
         cur = self.p.GetCurrentTimeline()
-        saved = {"timeline": cur.GetName(), "playhead": cur.GetCurrentTimecode(), "inout": cur.GetMarkInOut()}
-        self.state["saved_view"] = saved
+        self.state["saved_view"] = save_view(cur)
         before = snapshot(master)
 
         # 1. duplicate (make master current first so the duplicate is of it, as shown)
@@ -136,7 +350,7 @@ class Placer:
         tracks = {t: {"enabled": master.GetIsTrackEnabled("video", t), "locked": master.GetIsTrackLocked("video", t),
                       "name": master.GetTrackName("video", t)} for t in range(1, master.GetTrackCount("video") + 1)}
         self.state["master_tracks"] = tracks
-        dup = master.DuplicateTimeline(self.dup_name)
+        master.DuplicateTimeline(self.dup_name)
         dup = find_timeline(self.p, self.dup_name)
         check(dup is not None, "duplicate not created")
         self.state["created"]["timeline"] = dup.GetUniqueId()
@@ -187,11 +401,7 @@ class Placer:
         self.state["created"]["bin"] = folder.GetUniqueId()
         self.save()
         self.mp.SetCurrentFolder(folder)
-        for m in manifest:
-            if m["status"] == "editor":   # a through-edit part that can't be placed by script: the editor places it
-                self.state["skipped"].append({"name": m["name"], "record_start": m["record_start"],
-                                              "reason": f"through-edit part ({m.get('editor_why') or 'editor'}): place by hand"})
-        rows = [m for m in manifest if m["status"] == "ok"]
+        rows = self.skip_editor_rows(manifest)
         paths = list(dict.fromkeys(m["output"] for m in rows))   # one output can serve several parts
         mpis = self.mp.ImportMedia(paths) or []
         self.state["created"]["media"] = [x.GetUniqueId() for x in mpis]
@@ -200,103 +410,12 @@ class Placer:
         check(len(mpis) == len(paths) and all(p in by_path for p in paths), "import count/paths")
         self.log(f"imported {len(mpis)} clips into bin {name}")
 
-        # 5. place, grade, transform: one clip at a time
+        # 5. place, grade, transform: one clip at a time; 6. crop matches
         v1 = {(it.GetStart(), it.GetEnd()): it for it in dup.GetItemListInTrack("video", 1)}
-        frame = (int(dup.GetSetting("timelineResolutionWidth") or 3840), int(dup.GetSetting("timelineResolutionHeight") or 2160))
-        self.state["created"]["items"] = []
+        frame = frame_of(dup)
         for m in rows:
-            orig = v1.get((m["record_start"], m["record_end"]))
-            check(orig is not None and orig.GetName().endswith(m["angle"]), f"{m['name']}: original not found on V1")
-            props = orig.GetProperty() or {}
-            # a merged through-edit assumed no part had Dynamic Zoom; one that has it now would leave a crop jump
-            check(not (m.get("part_of") and props.get("DynamicZoomEnabled")),
-                  f"{m['name']}: through-edit part at {m['record_start']} has Dynamic Zoom; rebuild the shot list")
-            if skip_dynamic_zoom and props.get("DynamicZoomEnabled"):
-                self.state["skipped"].append({"name": m["name"], "reason": "dynamic zoom on the original"})
-                self.save()
-                self.log(m["name"], "skipped (dynamic zoom)")
-                continue
-            new = self.mp.AppendToTimeline([{"mediaPoolItem": by_path[m["output"]], "startFrame": m["place_start"],
-                                             "endFrame": m["place_end"], "recordFrame": m["record_start"],
-                                             "trackIndex": 2, "mediaType": 1}]) or []
-            check(len(new) == 1, f"{m['name']}: append returned {len(new)} items")
-            it = new[0]
-            self.state["created"]["items"].append(it.GetUniqueId())
-            self.save()
-            check((it.GetStart(), it.GetEnd(), it.GetLeftOffset()) ==
-                  (m["record_start"], m["record_end"], m["place_start"]),
-                  f"{m['name']}: placed at {(it.GetStart(), it.GetEnd(), it.GetLeftOffset())}")
-            og0 = orig.GetColorGroup()
-            groups = {x.GetName(): x for x in (self.p.GetColorGroupsList() or [])}
-            gname, how = group_for(og0.GetName() if og0 else None, m["angle"], list(groups))
-            g = og0 or groups.get(gname)
-            if how == "angle name":
-                self.log(f"{m['name']}: original reports no colour group; joined group {gname!r} by angle name")
-            if g is not None:
-                it.AssignToColorGroup(g)
-                check(it.GetColorGroup() is not None and it.GetColorGroup().GetName() == g.GetName(),
-                      f"{m['name']}: colour group")
-            orig.CopyGrades([it])
-            og, ng = orig.GetNodeGraph(), it.GetNodeGraph()
-            check(og.GetNumNodes() == ng.GetNumNodes() and
-                  all(og.GetLUT(i) == ng.GetLUT(i) for i in range(1, og.GetNumNodes() + 1)),
-                  f"{m['name']}: grade read-back (LUTs)")
-            check(cdl_matches(orig, it, og.GetNumNodes()), f"{m['name']}: grade read-back (CDLs)")
-            if not callable(getattr(orig, "GetCDL", None)) and not self.state.get("cdl_check_skipped"):
-                self.state["cdl_check_skipped"] = True
-                self.log("this Resolve has no TimelineItem.GetCDL: grade read-back compares LUTs only")
-            tr = compose(m.get("angle_transform") or {}, {k: props.get(k) for k in
-                                                         ("ZoomX", "ZoomY", "RotationAngle", "Pan", "Tilt")
-                                                         if props.get(k) is not None},
-                         float(m.get("stab_zoom") or 1.0), frame)
-            for k, v in tr.items():
-                if abs((it.GetProperty(k) or 0) - v) > 1e-4:
-                    it.SetProperty(k, v)
-                    check(abs(it.GetProperty(k) - v) < 1e-3, f"{m['name']}: {k} read back {it.GetProperty(k)} != {v}")
-            editor = (props.get("ZoomX") or 1.0) * ((m.get("angle_transform") or {}).get("zoom") or (1.0, 1.0))[0]
-            extra = cover_extra(tr["ZoomX"], editor, float(m.get("stab_zoom") or 1.0))
-            if extra > 1.001:
-                self.log(f"{m['name']}: {100 * (extra - 1):.1f}% tighter from covering its rotation, pan and tilt "
-                         "(on top of the stabiliser's crop)")
-            self.state["placed"].append({"name": m["name"], "record_start": m["record_start"],
-                                         "cover_extra": round(extra, 4), "group_by": how,
-                                         "record_end": m["record_end"], "item": it.GetUniqueId(),
-                                         "editor_zoom": props.get("ZoomX", 1.0), "stab_zoom": m.get("stab_zoom"),
-                                         "angle_zoom": ((m.get("angle_transform") or {}).get("zoom") or (1.0, 1.0))[0], "original": orig.GetUniqueId(),
-                                         "nodes": ng.GetNumNodes(), "lut": ng.GetLUT(1) if ng.GetNumNodes() else None,
-                                         "group": g.GetName() if g else None, "transform": tr})
-            self.save()
-            self.log(m["name"], "placed", tr)
-
-        # 6. rule (b): an unstabilised item showing the same picture across a through-edit takes the overlay's crop,
-        #    only beside an overlay placed in this run, never on a Dynamic Zoom item (logged for the editor)
-        self.state["crop_matched"] = []
-        cm_p = self.job / "crop_matches.json"
-        placed = {(x["record_start"], x["record_end"]): x for x in self.state["placed"]}
-        for c in json.loads(cm_p.read_text()) if cm_p.exists() else []:
-            ov = placed.get((c["overlay_record_start"], c["overlay_record_end"]))
-            rec = {**c}
-            if ov is None:
-                rec["result"] = "skipped: overlay not placed"
-            elif c.get("dynamic_zoom"):
-                rec["result"] = "editor: Dynamic Zoom item, match its crop by hand"
-            else:
-                it = v1.get((c["record_start"], c["record_end"]))
-                check(it is not None and it.GetName().endswith(c["angle"]), f"crop match {c['record_start']}: item not found")
-                check(not it.GetProperty("DynamicZoomEnabled"), f"crop match {c['record_start']}: has Dynamic Zoom")
-                was = {k: it.GetProperty(k) or 1.0 for k in ("ZoomX", "ZoomY")}
-                want = matched_zoom(was["ZoomX"], ov["editor_zoom"] or 1.0, ov["transform"]["ZoomX"],
-                                    float(ov["stab_zoom"] or 1.0), ov["angle_zoom"] or 1.0)
-                if want is None:
-                    rec["result"] = "unchanged: editor zooms differ, or already matching"
-                else:
-                    for k in ("ZoomX", "ZoomY"):
-                        it.SetProperty(k, round(want, 6))
-                        check(abs(it.GetProperty(k) - want) < 1e-3, f"crop match {c['record_start']}: {k} {it.GetProperty(k)} != {want}")
-                    rec.update(result="matched", was=was, zoom=round(want, 6), item=it.GetUniqueId())
-            self.state["crop_matched"].append(rec)
-            self.save()
-            self.log(f"crop match {c['record_start']} beside {c['overlay']}: {rec['result']}")
+            self.place_shot(dup, 2, m, v1, by_path, frame, skip_dynamic_zoom)
+        self.crop_match(v1)
 
         # 7. master untouched; restore the view
         check(snapshot(master) == before, "master changed")
@@ -311,14 +430,8 @@ class Placer:
             return
         tl = find_timeline(self.p, s["timeline"])
         self.p.SetCurrentTimeline(tl)
-        io = s["inout"].get("video", {})
-        if "in" in io and "out" in io:
-            tl.SetMarkInOut(io["in"], io["out"])
-        tl.SetCurrentTimecode(s["playhead"])
         check(self.p.GetCurrentTimeline().GetName() == s["timeline"], "restore: timeline")
-        check(tl.GetCurrentTimecode() == s["playhead"], f"restore: playhead {tl.GetCurrentTimecode()}")
-        check(tl.GetMarkInOut().get("video", {}) == io, f"restore: In/Out {tl.GetMarkInOut()}")
-        self.log("restored", s["timeline"], s["playhead"], io)
+        restore_view(tl, s, self.log)
 
 
 def undo(resolve, job: Path, log=print) -> None:
@@ -354,25 +467,257 @@ def undo(resolve, job: Path, log=print) -> None:
     st_p.write_text(json.dumps(st, indent=1))
 
 
+# ---- existing-track mode ---------------------------------------------------------------------------------------
+
+def timeline_snapshot(tl) -> dict:
+    """The whole timeline for a before/after diff: per video track its name and items (start, end, name, unique id,
+    zoom), per audio track its items (start, end, name). JSON-ready (track numbers are string keys)."""
+    def vid(it):
+        return [it.GetStart(), it.GetEnd(), it.GetName(), it.GetUniqueId(),
+                it.GetProperty("ZoomX"), it.GetProperty("ZoomY")]
+    return {"video": {str(t): {"name": tl.GetTrackName("video", t),
+                               "items": [vid(it) for it in (tl.GetItemListInTrack("video", t) or [])]}
+                      for t in range(1, tl.GetTrackCount("video") + 1)},
+            "audio": {str(t): {"items": [[it.GetStart(), it.GetEnd(), it.GetName()]
+                                         for it in (tl.GetItemListInTrack("audio", t) or [])]}
+                      for t in range(1, tl.GetTrackCount("audio") + 1)}}
+
+
+def diff_snapshots(before: dict, after: dict) -> dict:
+    """Per track that changed: item count before/after, items added and removed (start, end, name), and items whose
+    zoom changed. Tracks added or removed show with a count of None on the missing side."""
+    out = {}
+    for kind in ("video", "audio"):
+        for t in sorted(set(before[kind]) | set(after[kind]), key=int):
+            b, a = before[kind].get(t), after[kind].get(t)
+            bi, ai = (b or {}).get("items", []), (a or {}).get("items", [])
+            bk, ak = {tuple(x[:3]) for x in bi}, {tuple(x[:3]) for x in ai}
+            d = {"count": [len(bi) if b is not None else None, len(ai) if a is not None else None],
+                 "added": sorted(ak - bk), "removed": sorted(bk - ak), "zoom_changed": []}
+            if kind == "video":
+                bz = {x[3]: x for x in bi}
+                for x in ai:
+                    y = bz.get(x[3])
+                    if y is not None and tuple(y[:3]) == tuple(x[:3]) and (y[4], y[5]) != (x[4], x[5]):
+                        d["zoom_changed"].append({"item": x[3], "start": x[0], "name": x[2], "was": y[4:6], "now": x[4:6]})
+                if b is not None and a is not None and b.get("name") != a.get("name"):
+                    d["renamed"] = [b.get("name"), a.get("name")]
+            if b is None or a is None or d["added"] or d["removed"] or d["zoom_changed"] or d.get("renamed"):
+                out[f"{kind} {t}"] = d
+    return out
+
+
+def unexpected_changes(diff: dict, track: int, added: set, removed: set, zooms: dict) -> list[str]:
+    """What in a snapshot diff the run didn't intend. Intended: on video `track`, exactly the items `added` appear and
+    `removed` go; on video 1, the items in `zooms` (unique id -> expected (ZoomX, ZoomY)) change zoom to that.
+    Everything else is a problem, named."""
+    bad = []
+    seen_zoom = set()
+    for key, d in diff.items():
+        if key == f"video {track}":
+            if set(map(tuple, d["added"])) != added or set(map(tuple, d["removed"])) != removed:
+                bad.append(f"{key}: added {d['added']} removed {d['removed']}, expected added {sorted(added)} "
+                           f"removed {sorted(removed)}")
+            if d["zoom_changed"] or d.get("renamed"):
+                bad.append(f"{key}: zoom or name changed {d['zoom_changed']} {d.get('renamed')}")
+            continue
+        if key == "video 1" and not d["added"] and not d["removed"] and not d.get("renamed") and None not in d["count"]:
+            for z in d["zoom_changed"]:
+                want = zooms.get(z["item"])
+                if want is not None and all(abs((n or 0) - w) < 1e-3 for n, w in zip(z["now"], want)):
+                    seen_zoom.add(z["item"])
+                else:
+                    bad.append(f"{key}: zoom of {z['name']} at {z['start']} changed {z['was']} -> {z['now']}")
+            continue
+        bad.append(f"{key} changed: {d}")
+    if (added or removed) and f"video {track}" not in diff:
+        bad.append(f"video {track}: expected added {sorted(added)} removed {sorted(removed)}, nothing changed")
+    missing = set(zooms) - seen_zoom
+    if missing:
+        bad.append(f"video 1: crop-matched items {sorted(missing)} didn't change zoom as expected")
+    return bad
+
+
+def find_track(tl, name: str) -> int:
+    """The video track index named `name`; Mismatch if none or several."""
+    hits = [t for t in range(1, tl.GetTrackCount("video") + 1) if tl.GetTrackName("video", t) == name]
+    check(len(hits) == 1, f"video track {name!r}: {'not found' if not hits else f'{len(hits)} tracks have that name'}")
+    return hits[0]
+
+
+def occupied(tl, track: int, spans: list[tuple[int, int]]) -> list[tuple[int, int, str]]:
+    """Items already on `track` that overlap any [start, end) span."""
+    return [(it.GetStart(), it.GetEnd(), it.GetName()) for it in (tl.GetItemListInTrack("video", track) or [])
+            if any(it.GetStart() < e and it.GetEnd() > s for s, e in spans)]
+
+
+def _write_diff(job: Path, name: str, before: dict, after: dict, diff: dict, bad: list[str]) -> Path:
+    out = Path(job) / name
+    out.write_text(json.dumps({"at": dt.datetime.now().isoformat(), "diff": diff, "unexpected": bad,
+                               "before": before, "after": after}, indent=1))
+    return out
+
+
+def _guard_current(p, timeline_id: str):
+    check(not p.IsRenderingInProgress(), "a render is in progress")
+    tl = p.GetCurrentTimeline()
+    check(tl is not None and tl.GetUniqueId() == timeline_id,
+          f"the current timeline is {tl.GetName() if tl else None!r} ({tl.GetUniqueId() if tl else None}), "
+          f"not the expected {timeline_id}; open the right timeline")
+    return tl
+
+
+class TrackPlacer(Placement):
+    """Existing-track mode: see the module docstring. State in <job>/place_track_state.json; the snapshot diff in
+    <job>/place_track_diff.json."""
+    STATE = "place_track_state.json"
+
+    def __init__(self, resolve, job: Path, track_name: str, timeline_id: str, log=print):
+        super().__init__(resolve, job, log)
+        self.track_name, self.timeline_id = track_name, timeline_id
+        self.tl = None
+        self.state.update(mode="track", timeline=timeline_id, track_name=track_name)
+
+    def run(self, manifest: list[dict], skip_dynamic_zoom: bool = True) -> dict:
+        self.guard()
+        tl = self.tl = _guard_current(self.p, self.timeline_id)
+        self.state["timeline_name"] = tl.GetName()
+        track = find_track(tl, self.track_name)
+        check(track > 1, f"track {self.track_name!r} is video 1, where the originals are")
+        check(not tl.GetIsTrackLocked("video", track), f"track {self.track_name!r} (video {track}) is locked")
+        if not tl.GetIsTrackEnabled("video", track):
+            self.log(f"note: track {self.track_name!r} (video {track}) is disabled; the overlays won't show until it is enabled")
+        rows = self.skip_editor_rows(manifest)
+        busy = occupied(tl, track, [(m["record_start"], m["record_end"]) for m in rows])
+        check(not busy, f"track {self.track_name!r} already has items in overlay spans: {busy[:5]}")
+        self.state.update(track=track, saved_view=save_view(tl))
+        before = timeline_snapshot(tl)
+        self.save()
+        try:
+            self._place(tl, track, rows, skip_dynamic_zoom)
+        finally:
+            after = timeline_snapshot(tl)
+            mine = set(self.state["created"]["items"])     # exactly the items this run created, by unique id
+            added = {tuple(x[:3]) for x in after["video"][str(track)]["items"] if x[3] in mine}
+            zooms = {c["item"]: (c["zoom"], c["zoom"]) for c in self.state["crop_matched"] if c.get("item")}
+            diff = diff_snapshots(before, after)
+            bad = unexpected_changes(diff, track, added, set(), zooms)
+            self.state["diff"] = str(_write_diff(self.job, "place_track_diff.json", before, after, diff, bad).name)
+            self.state["unexpected_changes"] = bad
+            self.save()
+            restore_view(tl, self.state["saved_view"], self.log)
+        check(not bad, "the timeline changed outside the target track: " + "; ".join(bad))
+        self.log(f"snapshot diff: video {track} +{len(added)} items; "
+                 f"{sum(1 for c in self.state['crop_matched'] if c.get('result') == 'matched')} crop-matched zooms on V1 "
+                 "(expected); nothing else changed")
+        self.state["finished"] = dt.datetime.now().isoformat()
+        self.save()
+        return self.state
+
+    def _place(self, tl, track: int, rows: list[dict], skip_dynamic_zoom: bool) -> None:
+        root = self.mp.GetRootFolder()
+        name = f"gigsteady {self.job.name}"
+        folder = next((f for f in root.GetSubFolderList() if f.GetName() == name), None)
+        if folder is None:
+            folder = self.mp.AddSubFolder(root, name)
+            check(folder is not None and folder.GetName() == name, "bin not created")
+            self.state["created"]["bin"] = folder.GetUniqueId()
+        self.mp.SetCurrentFolder(folder)
+        paths = list(dict.fromkeys(m["output"] for m in rows))
+        have = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []}
+        todo = [x for x in paths if x not in have]
+        new = (self.mp.ImportMedia(todo) or []) if todo else []
+        self.state["created"]["media"] = [x.GetUniqueId() for x in new]
+        self.save()
+        by_path = {**have, **{x.GetClipProperty("File Path"): x for x in new}}
+        check(all(x in by_path for x in paths), "import paths")
+        self.log(f"bin {name}: {len(new)} clips imported, {len(paths) - len(new)} already there")
+        v1 = {(it.GetStart(), it.GetEnd()): it for it in tl.GetItemListInTrack("video", 1)}
+        frame = frame_of(tl)
+        for m in rows:
+            self.place_shot(tl, track, m, v1, by_path, frame, skip_dynamic_zoom)
+        self.crop_match(v1)
+
+    def restore(self) -> None:
+        if self.tl is not None and self.state.get("saved_view"):
+            restore_view(self.tl, self.state["saved_view"], self.log)
+
+
+def undo_track(resolve, job: Path, timeline_id: str, log=print) -> dict:
+    """Undo TrackPlacer: on the current timeline (which must be the one placed on, by unique id), delete from the
+    recorded track exactly the items it created (by unique id), put back the V1 zooms its crop matches changed (only
+    where the zoom is still what it set), restore In/Out and playhead, and check by snapshot diff that nothing else
+    changed. The imported clips stay in the bin (other timelines may use them)."""
+    st_p = Path(job) / TrackPlacer.STATE
+    st = json.loads(st_p.read_text())
+    check("undone" not in st, f"{st_p} is already undone ({st.get('undone')})")
+    p = resolve.GetProjectManager().GetCurrentProject()
+    check(p.GetName() == st["project"], "different project open")
+    check(timeline_id == st["timeline"], f"the state file is for timeline {st['timeline']}, not {timeline_id}")
+    tl = _guard_current(p, timeline_id)
+    track = find_track(tl, st["track_name"])
+    check(track == st["track"], f"track {st['track_name']!r} is now video {track}, was {st['track']}; refusing")
+    check(not tl.GetIsTrackLocked("video", track), f"track {st['track_name']!r} is locked")
+    view = save_view(tl)
+    ids = set(st["created"]["items"])
+    mine = [it for it in (tl.GetItemListInTrack("video", track) or []) if it.GetUniqueId() in ids]
+    if len(mine) != len(ids):
+        log(f"note: {len(ids) - len(mine)} of {len(ids)} items placed are no longer on the track (deleted by hand?)")
+    v1 = {it.GetUniqueId(): it for it in (tl.GetItemListInTrack("video", 1) or [])}
+    before = timeline_snapshot(tl)
+    removed = {(it.GetStart(), it.GetEnd(), it.GetName()) for it in mine}
+    zooms, reverted = {}, []
+    try:
+        if mine:
+            ok = tl.DeleteClips(mine, False)
+            left = [it.GetUniqueId() for it in (tl.GetItemListInTrack("video", track) or []) if it.GetUniqueId() in ids]
+            check(not left, f"DeleteClips returned {ok}; {len(left)} placed items still there")
+            log(f"deleted {len(mine)} placed items from {st['track_name']!r}")
+        for c in st.get("crop_matched", []):
+            it = v1.get(c.get("item")) if c.get("was") else None
+            if it is None:
+                continue
+            now = (it.GetProperty("ZoomX"), it.GetProperty("ZoomY"))
+            if not all(abs((n or 0) - c["zoom"]) < 1e-3 for n in now):
+                log(f"crop match {c['record_start']}: zoom is now {now}, not the {c['zoom']} set; left as it is")
+                continue
+            for k in ("ZoomX", "ZoomY"):
+                it.SetProperty(k, c["was"][k])
+                check(abs(it.GetProperty(k) - c["was"][k]) < 1e-3, f"crop match {c['record_start']}: {k} not restored")
+            zooms[c["item"]] = (c["was"]["ZoomX"], c["was"]["ZoomY"])
+            reverted.append(c["record_start"])
+            log(f"crop match {c['record_start']}: zoom put back to {c['was']}")
+    finally:
+        after = timeline_snapshot(tl)
+        diff = diff_snapshots(before, after)
+        bad = unexpected_changes(diff, track, set(), removed, zooms)
+        _write_diff(job, "place_track_undo_diff.json", before, after, diff, bad)
+        restore_view(tl, view, log)
+    check(not bad, "undo changed the timeline outside its own items: " + "; ".join(bad))
+    st.update(undone=dt.datetime.now().isoformat(), undo_deleted=len(mine), undo_zoom_reverted=reverted)
+    st_p.write_text(json.dumps(st, indent=1))
+    return st
+
+
 def item_state(it) -> dict:
     g = it.GetNodeGraph()
     n = g.GetNumNodes() if g else 0
     return {"start": it.GetStart(), "end": it.GetEnd(), "left": it.GetLeftOffset(), "enabled": it.GetClipEnabled(),
             "nodes": n, "luts": [g.GetLUT(i) for i in range(1, n + 1)] if g else [],
-            **{k: it.GetProperty(k) for k in ("ZoomX", "ZoomY", "RotationAngle", "Pan", "Tilt")}}
+            **{k: it.GetProperty(k) for k in TRANSFORM_KEYS}}
 
 
 def replace_media(resolve, job: Path, new_outputs: Path, log=print) -> dict:
     """Point the media pool clips place() imported at re-rendered files (same names in new_outputs), keeping the
     timeline items. Reads every placed item's position, grade and transform before and after, on the duplicate
-    while it is current, then restores the saved view. Stops on the first mismatch."""
+    while it is current, then restores the saved view. Stops on the first mismatch. (Duplicate mode only.)"""
     st_p = Path(job) / "place_state.json"
     st = json.loads(st_p.read_text())
     p = resolve.GetProjectManager().GetCurrentProject()
     check(p.GetName() == st["project"], "different project open")
     check(not p.IsRenderingInProgress(), "a render is in progress")
     cur = p.GetCurrentTimeline()
-    view = {"timeline": cur.GetName(), "playhead": cur.GetCurrentTimecode(), "inout": cur.GetMarkInOut()}
+    view = save_view(cur)
     dup = find_timeline_by_id(p, st["created"]["timeline"])  # by id: it may have been renamed (adopted)
     check(dup is not None, "duplicate not found")
     p.SetCurrentTimeline(dup)
@@ -410,11 +755,5 @@ def replace_media(resolve, job: Path, new_outputs: Path, log=print) -> dict:
     finally:
         tl = find_timeline(p, view["timeline"])
         p.SetCurrentTimeline(tl)
-        io = view["inout"].get("video", {})
-        if "in" in io and "out" in io:
-            tl.SetMarkInOut(io["in"], io["out"])
-        tl.SetCurrentTimecode(view["playhead"])
         check(p.GetCurrentTimeline().GetName() == view["timeline"], "restore: timeline")
-        check(tl.GetCurrentTimecode() == view["playhead"], "restore: playhead")
-        check(tl.GetMarkInOut().get("video", {}) == io, "restore: In/Out")
-        log("restored", view["timeline"], view["playhead"], io)
+        restore_view(tl, view, log)

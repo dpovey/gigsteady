@@ -1,0 +1,250 @@
+"""gigsteady.resolve.place against a fake Resolve (tests/unit/fake_resolve.py): the CDL fallback after CopyGrades,
+the existing-track mode (place, refusals, undo) and the duplicate mode."""
+import json
+
+import pytest
+
+from fake_resolve import IDENTITY, World
+from gigsteady.resolve import place
+from gigsteady.resolve.place import Mismatch
+
+GRADED = {"Slope": "1.050000 1.000000 0.980000", "Offset": "0.010000 0.000000 -0.005000",
+          "Power": "1.000000 1.000000 1.000000", "Saturation": 1.05}
+
+
+def _row(name, start, end, out):
+    return {"name": name, "status": "ok", "angle": "CAM A", "record_start": start, "record_end": end,
+            "place_start": 25, "place_end": 25 + end - start, "output": f"/media/job/outputs/{out}.mov",
+            "stab_zoom": 1.1, "angle_transform": {}}
+
+
+def scene(tmp_path, crop_match=True, **kw):
+    """A current timeline: V1 multicam cuts (one graded on two nodes, one with a second node that has no CDL), V2
+    named "gigsteady" holding an unrelated item outside the overlay spans, V3 titles; a manifest of two overlays and a
+    crop match for the cut after the first overlay."""
+    w = World(**kw)
+    tl = w.timeline("Main", video_tracks=3)
+    tl.tracks["video"][1]["name"] = "gigsteady"
+    tl.tracks["video"][2]["name"] = "titles"
+    tl.SetMarkInOut(900, 2500)
+    tl.playhead = "01:02:03:04"
+    plain = w.item(tl, 1, 1000, 1100, "Multicam CAM A", nodes=[{"lut": "", "cdl": dict(IDENTITY)},
+                                                             {"lut": "", "cdl": None}])
+    nxt = w.item(tl, 1, 1100, 1200, "Multicam CAM A")
+    graded = w.item(tl, 1, 2000, 2100, "Multicam CAM A",
+                    nodes=[{"lut": "/luts/a.cube", "cdl": dict(GRADED)}, {"lut": "", "cdl": dict(GRADED, Saturation=0.9)}])
+    other = w.item(tl, 2, 3000, 3100, "someone else's overlay")
+    w.item(tl, 3, 0, 5000, "title")
+    job = tmp_path / "job"
+    job.mkdir()
+    rows = [_row("A_1000", 1000, 1100, "A_1000"), _row("A_2000", 2000, 2100, "A_2000")]
+    if crop_match:
+        (job / "crop_matches.json").write_text(json.dumps([{
+            "record_start": 1100, "record_end": 1200, "angle": "CAM A", "overlay": "A_1000",
+            "overlay_record_start": 1000, "overlay_record_end": 1100}]))
+    return w, tl, job, rows, {"plain": plain, "next": nxt, "graded": graded, "other": other}
+
+
+def run_track(w, tl, job, rows, log=None):
+    logs = []
+    tp = place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId(), log=lambda *a: logs.append(" ".join(map(str, a))))
+    return tp, tp.run(rows), logs
+
+
+# ---- CDL fallback (copy_grade) ---------------------------------------------------------------------------------
+
+def _pair(w, tl, orig_nodes):
+    o = w.item(tl, 1, 0, 10, "o", nodes=orig_nodes)
+    n = w.item(tl, 2, 0, 10, "n", nodes=[])
+    return o, n
+
+
+def test_copygrades_carries_cdl():
+    w = World(copy_cdl=True)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}])
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == "CopyGrades"
+    assert w.setcdl_calls == []
+
+
+def test_copygrades_drops_cdl_then_setcdl_fallback_fixes_it():
+    w = World(copy_cdl=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}, {"lut": "", "cdl": None}, {"lut": "", "cdl": dict(IDENTITY)}])
+    logs = []
+    assert place.copy_grade(o, n, "s", log=logs.append) == "SetCDL fallback"
+    assert [c["NodeIndex"] for c in w.setcdl_calls] == ["1"]          # only the node that differed; no-CDL node left
+    assert w.setcdl_calls[0]["Saturation"] == "1.05"
+    assert n.GetCDL(1)["Slope"] == GRADED["Slope"] and n.GetCDL(2) is None
+    assert "nodes [1]" in logs[0]
+
+
+def test_fallback_that_still_differs_stops():
+    w = World(copy_cdl=False, setcdl_works=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}])
+    with pytest.raises(Mismatch, match="after the SetCDL fallback differs on nodes \\[1\\]"):
+        place.copy_grade(o, n, "s", log=lambda *a: None)
+
+
+def test_no_getcdl_api_compares_luts_only():
+    w = World(copy_cdl=False, with_cdl_api=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}])
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == "unchecked (no GetCDL)"
+    n.nodes[0]["lut"] = "other"
+    o.CopyGrades = lambda t: True        # a CopyGrades that carried nothing: the LUT check still stops it
+    with pytest.raises(Mismatch, match="LUTs"):
+        place.copy_grade(o, n, "s", log=lambda *a: None)
+
+
+def test_cdl_compare_ignores_number_formatting():
+    a = {"Slope": "1 1 1", "Offset": "0 0 0", "Power": "1 1 1", "Saturation": 1.0}
+    assert place._cdl_key(a) == place._cdl_key(IDENTITY)
+    assert place._cdl_key(None) is None and place._cdl_key({}) is None
+    assert place._cdl_key(GRADED) != place._cdl_key(IDENTITY)
+
+
+# ---- existing-track mode -----------------------------------------------------------------------------------------
+
+def test_track_mode_places_records_and_diffs(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path, copy_cdl=False)
+    tl_id = tl.GetUniqueId()
+    tp, st, logs = run_track(w, tl, job, rows)
+    assert tl.GetUniqueId() == tl_id and w.project.timelines == [tl]          # no duplicate: same timeline, same id
+    v2 = tl.GetItemListInTrack("video", 2)
+    assert [(i.GetStart(), i.GetEnd(), i.GetLeftOffset()) for i in v2] == [(1000, 1100, 25), (2000, 2100, 25), (3000, 3100, 0)]
+    assert st["created"]["items"] == [v2[0].GetUniqueId(), v2[1].GetUniqueId()]
+    # CDLs: the plain cut had identity (CopyGrades leaves identity), the graded one needed the fallback
+    assert [p["cdl_how"] for p in st["placed"]] == ["CopyGrades", "SetCDL fallback"]
+    assert st["cdl_fallbacks"] == 1 and "cdl_fallback=1" in tp.summary()
+    assert v2[1].GetCDL(2)["Saturation"] == 0.9 and v2[0].GetCDL(2) is None
+    assert v2[0].GetColorGroup().GetName() == "CAM A"
+    # crop match on V1 took the overlay's crop, and the diff called it expected
+    assert its["next"].GetProperty("ZoomX") == pytest.approx(1.1)
+    assert st["unexpected_changes"] == []
+    d = json.loads((job / "place_track_diff.json").read_text())
+    assert set(d["diff"]) == {"video 1", "video 2"} and len(d["diff"]["video 2"]["added"]) == 2
+    assert d["diff"]["video 2"]["count"] == [1, 3]
+    # view restored after AppendToTimeline moved it
+    assert tl.GetCurrentTimecode() == "01:02:03:04" and tl.GetMarkInOut()["video"] == {"in": 900, "out": 2500}
+    saved = json.loads((job / "place_track_state.json").read_text())
+    assert saved["placed"][1]["cdl_how"] == "SetCDL fallback" and saved["track"] == 2
+
+
+@pytest.mark.parametrize("setup, msg", [
+    (lambda w, tl, its: setattr(w.project, "current", w.timeline("Other")), "not the expected"),
+    (lambda w, tl, its: tl.SetTrackName("video", 2, "V2"), "not found"),
+    (lambda w, tl, its: tl.SetTrackName("video", 3, "gigsteady"), "2 tracks have that name"),
+    (lambda w, tl, its: tl.tracks["video"][1].update(locked=True), "is locked"),
+    (lambda w, tl, its: w.item(tl, 2, 2050, 2300, "in the way"), "already has items in overlay spans"),
+    (lambda w, tl, its: setattr(w.project, "rendering", True), "render"),
+])
+def test_track_mode_refuses(tmp_path, setup, msg):
+    w, tl, job, rows, its = scene(tmp_path)
+    setup(w, tl, its)
+    before = {t: [i.GetUniqueId() for i in tl.GetItemListInTrack("video", t)] for t in (1, 2, 3)}
+    with pytest.raises(Mismatch, match=msg):
+        place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId(), log=lambda *a: None).run(rows)
+    assert {t: [i.GetUniqueId() for i in tl.GetItemListInTrack("video", t)] for t in (1, 2, 3)} == before
+    assert w.imports == []
+
+
+def test_track_mode_refuses_track_one(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path)
+    tl.SetTrackName("video", 1, "gigsteady")
+    tl.SetTrackName("video", 2, "V2")
+    with pytest.raises(Mismatch, match="video 1"):
+        place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId(), log=lambda *a: None).run(rows)
+
+
+def test_track_mode_stops_on_a_change_outside_the_track(tmp_path, monkeypatch):
+    w, tl, job, rows, its = scene(tmp_path, crop_match=False)
+    real = place.Placement.crop_match
+
+    def meddle(self, v1):                # something other than the run's own steps moves a V3 item
+        real(self, v1)
+        tl.tracks["video"][2]["items"][0].start = 10
+    monkeypatch.setattr(place.Placement, "crop_match", meddle)
+    with pytest.raises(Mismatch, match="outside the target track.*video 3"):
+        place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId(), log=lambda *a: None).run(rows)
+    assert json.loads((job / "place_track_diff.json").read_text())["unexpected"]
+
+
+def test_track_undo_removes_only_its_items_and_puts_zooms_back(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path)
+    run_track(w, tl, job, rows)
+    # after placing, the editor adds an item of their own on the same track, and moves the playhead
+    theirs = w.item(tl, 2, 5000, 5100, "editor's item")
+    tl.playhead = "01:09:00:00"
+    with pytest.raises(Mismatch, match="state file is for timeline"):
+        place.undo_track(w, job, "tl-wrong")
+    w.project.current = w.timeline("Other")
+    with pytest.raises(Mismatch, match="not the expected"):
+        place.undo_track(w, job, tl.GetUniqueId())
+    w.project.current = tl
+    st = place.undo_track(w, job, tl.GetUniqueId(), log=lambda *a: None)
+    assert [i.GetUniqueId() for i in tl.GetItemListInTrack("video", 2)] == [its["other"].GetUniqueId(), theirs.GetUniqueId()]
+    assert len(tl.GetItemListInTrack("video", 1)) == 3 and len(tl.GetItemListInTrack("video", 3)) == 1
+    assert its["next"].GetProperty("ZoomX") == 1.0 and st["undo_zoom_reverted"] == [1100]
+    assert tl.GetCurrentTimecode() == "01:09:00:00"           # the view as it was when undo started
+    assert st["undo_deleted"] == 2 and "undone" in st
+    assert json.loads((job / "place_track_undo_diff.json").read_text())["unexpected"] == []
+    with pytest.raises(Mismatch, match="already undone"):
+        place.undo_track(w, job, tl.GetUniqueId())
+    # and a new placement is allowed once undone; the old state is kept beside it
+    run_track(w, tl, job, rows)
+    assert len(list(job.glob("place_track_state.undone-*.json"))) == 1
+
+
+def test_track_undo_leaves_a_zoom_the_editor_changed(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path)
+    run_track(w, tl, job, rows)
+    its["next"].SetProperty("ZoomX", 1.3)
+    its["next"].SetProperty("ZoomY", 1.3)
+    logs = []
+    st = place.undo_track(w, job, tl.GetUniqueId(), log=lambda *a: logs.append(" ".join(map(str, a))))
+    assert its["next"].GetProperty("ZoomX") == 1.3 and st["undo_zoom_reverted"] == []
+    assert any("left as it is" in x for x in logs)
+
+
+def test_track_mode_refuses_to_place_twice(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path)
+    run_track(w, tl, job, rows)
+    with pytest.raises(Mismatch, match="hasn't been undone"):
+        place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId())
+
+
+def test_diff_and_unexpected():
+    b = {"video": {"1": {"name": "V1", "items": [[0, 10, "a", "i1", 1.0, 1.0]]}, "2": {"name": "g", "items": []}},
+         "audio": {"1": {"items": [[0, 10, "x"]]}}}
+    a = {"video": {"1": {"name": "V1", "items": [[0, 10, "a", "i1", 1.1, 1.1]]},
+                   "2": {"name": "g", "items": [[0, 10, "o", "i2", 1.0, 1.0]]}},
+         "audio": {"1": {"items": []}}}
+    d = place.diff_snapshots(b, a)
+    assert set(d) == {"video 1", "video 2", "audio 1"}
+    bad = place.unexpected_changes(d, 2, {(0, 10, "o")}, set(), {"i1": (1.1, 1.1)})
+    assert len(bad) == 1 and bad[0].startswith("audio 1")
+    del a["audio"]["1"]["items"]
+    a["audio"]["1"]["items"] = [[0, 10, "x"]]
+    assert place.unexpected_changes(place.diff_snapshots(b, a), 2, {(0, 10, "o")}, set(), {"i1": (1.1, 1.1)}) == []
+    assert place.unexpected_changes(place.diff_snapshots(b, a), 2, {(0, 10, "o")}, set(), {})   # zoom not expected
+
+
+# ---- duplicate mode still works ----------------------------------------------------------------------------------
+
+def test_duplicate_mode_places_on_a_new_v2_and_undo_deletes_it(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path, copy_cdl=False)
+    pl = place.Placer(w, job, "Main", "Main gigsteady", log=lambda *a: None)
+    st = pl.run(rows)
+    dup = place.find_timeline(w.project, "Main gigsteady")
+    assert dup is not None and w.project.current is tl and tl.GetTrackCount("video") == 3
+    assert dup.GetTrackCount("video") == 4 and dup.GetTrackName("video", 2) == "gigsteady"
+    assert [(i.GetStart(), i.GetEnd()) for i in dup.GetItemListInTrack("video", 2)] == [(1000, 1100), (2000, 2100)]
+    assert [p["cdl_how"] for p in st["placed"]] == ["CopyGrades", "SetCDL fallback"]
+    assert st["crop_matched"][0]["result"] == "matched"
+    assert its["next"].GetProperty("ZoomX") == 1.0                  # the master's item is untouched
+    assert tl.GetCurrentTimecode() == "01:02:03:04"
+    place.undo(w, job, log=lambda *a: None)
+    assert place.find_timeline(w.project, "Main gigsteady") is None
+    assert w.project.mp.root.GetSubFolderList() == []

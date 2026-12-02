@@ -54,7 +54,15 @@ shots through an FCPXML export (`shots_from_fcpxml.py`), and place finished resu
 timeline (`resolve_place.py`): one change at a time, each read back, grades copied with `CopyGrades`, transforms
 composed, and an undo that removes only what it created (it refuses if the duplicate was renamed or adopted, since
 another timeline may then be playing its media). `eval/timeline_diff.py` then compares renders of the two
-timelines cut by cut. Resolve API behaviours found along the way are noted in the code (for example: track enable
+timelines cut by cut. `CopyGrades` can leave a node's CDL behind, so each overlay's CDL is read back and, when it
+differs, set from the original's `GetCDL`; the run stops only if it still differs, and logs which overlays needed it.
+
+When other work depends on a timeline's unique id, `resolve_place.py <job> --track <name> --timeline-id <id>` places
+on an existing, unlocked track of the current timeline instead, with the same per-shot steps and no duplicate. It
+refuses on another timeline or when anything sits in an overlay's span on that track, diffs a before/after snapshot
+of the whole timeline (`place_track_diff.json`) and stops on any change outside the track other than the crop
+matches' zooms, and its `--undo` deletes only the items it created (by unique id) and puts those zooms back.
+Resolve API behaviours found along the way are noted in the code (for example: track enable
 reads `False` on a timeline that isn't current, and a flag on a multicam cut lands on the shared multicam clip, so
 `resolve_mark_cuts.py` marks cuts with timeline markers instead).
 
@@ -72,7 +80,7 @@ not, jumped 10%. Three rules in `src/gigsteady/edits.py` and `gigsteady eval bou
   zoom, is zoomed to show the overlay's crop (`manifest.py --items` writes `crop_matches.json`; `resolve_place.py`
   applies it, and leaves a Dynamic Zoom cut to the editor). Each overlay's log line says how much tighter the cover
   made it, on top of the stabiliser's crop. Place before any Render in Place: a RiP bakes the frame in, black edges included.
-- **Check the render.** `gigsteady eval boundaries <render> --record-in N --overlays <job>/place_state.json` measures
+- **Check the render.** `gigsteady eval boundaries <render> --record-in N --overlays <job>/place_state.json` (or `place_track_state.json`) measures
   the scale step across every overlay boundary from the pixels and fails (exit 1) on a 2-30% step where both sides
   show the same picture. Bigger steps are deliberate wide/tight cuts and pass; an editor's own small punch-in at an
   overlay boundary also fails and needs a look. On six delivered songs it fails the one jump and nothing else
