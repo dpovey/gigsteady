@@ -236,10 +236,11 @@ class Placement:
         new = self.mp.AppendToTimeline([{"mediaPoolItem": by_path[m["output"]], "startFrame": m["place_start"],
                                          "endFrame": m["place_end"], "recordFrame": m["record_start"],
                                          "trackIndex": track, "mediaType": 1}]) or []
+        # every returned item is recorded before anything can stop the run, so an undo can always remove it
+        self.state["created"]["items"].extend(x.GetUniqueId() for x in new)
+        self.save()
         check(len(new) == 1, f"{m['name']}: append returned {len(new)} items")
         it = new[0]
-        self.state["created"]["items"].append(it.GetUniqueId())
-        self.save()
         check((it.GetStart(), it.GetEnd(), it.GetLeftOffset()) == (m["record_start"], m["record_end"], m["place_start"]),
               f"{m['name']}: placed at {(it.GetStart(), it.GetEnd(), it.GetLeftOffset())}")
         og0 = orig.GetColorGroup()
@@ -438,6 +439,10 @@ def undo(resolve, job: Path, log=print) -> None:
     """Remove exactly what place created: the duplicate timeline (with its items) and the bin's imported clips."""
     st_p = Path(job) / "place_state.json"
     st = json.loads(st_p.read_text())
+    tr_p = Path(job) / TrackPlacer.STATE
+    if tr_p.exists():
+        check("undone" in json.loads(tr_p.read_text()),
+              f"refusing: {tr_p.name} is live (overlays of this job placed on an existing track); undo that first")
     check("adopted" not in st, f"refusing: the duplicate was adopted as the main timeline ({st.get('adopted')}); "
                                "undo would delete it and the media it plays")
     p = resolve.GetProjectManager().GetCurrentProject()
@@ -472,10 +477,11 @@ def undo(resolve, job: Path, log=print) -> None:
 def timeline_snapshot(tl) -> dict:
     """The whole timeline for a before/after diff: per video track its name and items (start, end, name, unique id,
     zoom), per audio track its items (start, end, name). JSON-ready (track numbers are string keys)."""
-    def vid(it):
+    def vid(it):     # [start, end, name, id, ZoomX, ZoomY, RotationAngle, Pan, Tilt, enabled]
         return [it.GetStart(), it.GetEnd(), it.GetName(), it.GetUniqueId(),
-                it.GetProperty("ZoomX"), it.GetProperty("ZoomY")]
+                *(it.GetProperty(k) for k in TRANSFORM_KEYS), it.GetClipEnabled()]
     return {"video": {str(t): {"name": tl.GetTrackName("video", t),
+                               "enabled": tl.GetIsTrackEnabled("video", t), "locked": tl.GetIsTrackLocked("video", t),
                                "items": [vid(it) for it in (tl.GetItemListInTrack("video", t) or [])]}
                       for t in range(1, tl.GetTrackCount("video") + 1)},
             "audio": {str(t): {"items": [[it.GetStart(), it.GetEnd(), it.GetName()]
@@ -485,7 +491,9 @@ def timeline_snapshot(tl) -> dict:
 
 def diff_snapshots(before: dict, after: dict) -> dict:
     """Per track that changed: item count before/after, items added and removed (start, end, name), and items whose
-    zoom changed. Tracks added or removed show with a count of None on the missing side."""
+    zoom changed. Tracks added or removed show with a count of None on the missing side.
+    Items whose rotation, pan, tilt or enable changed are `other_changed`; a track renamed, enabled/disabled or
+    locked/unlocked shows as `renamed`/`track_state`; a changed item count alone is reported too."""
     out = {}
     for kind in ("video", "audio"):
         for t in sorted(set(before[kind]) | set(after[kind]), key=int):
@@ -493,16 +501,24 @@ def diff_snapshots(before: dict, after: dict) -> dict:
             bi, ai = (b or {}).get("items", []), (a or {}).get("items", [])
             bk, ak = {tuple(x[:3]) for x in bi}, {tuple(x[:3]) for x in ai}
             d = {"count": [len(bi) if b is not None else None, len(ai) if a is not None else None],
-                 "added": sorted(ak - bk), "removed": sorted(bk - ak), "zoom_changed": []}
+                 "added": sorted(ak - bk), "removed": sorted(bk - ak), "zoom_changed": [], "other_changed": []}
             if kind == "video":
                 bz = {x[3]: x for x in bi}
                 for x in ai:
                     y = bz.get(x[3])
-                    if y is not None and tuple(y[:3]) == tuple(x[:3]) and (y[4], y[5]) != (x[4], x[5]):
+                    if y is None or tuple(y[:3]) != tuple(x[:3]):
+                        continue
+                    if (y[4], y[5]) != (x[4], x[5]):
                         d["zoom_changed"].append({"item": x[3], "start": x[0], "name": x[2], "was": y[4:6], "now": x[4:6]})
-                if b is not None and a is not None and b.get("name") != a.get("name"):
-                    d["renamed"] = [b.get("name"), a.get("name")]
-            if b is None or a is None or d["added"] or d["removed"] or d["zoom_changed"] or d.get("renamed"):
+                    if list(y[6:]) != list(x[6:]):
+                        d["other_changed"].append({"item": x[3], "start": x[0], "name": x[2], "was": y[6:], "now": x[6:]})
+                if b is not None and a is not None:
+                    if b.get("name") != a.get("name"):
+                        d["renamed"] = [b.get("name"), a.get("name")]
+                    if (b.get("enabled"), b.get("locked")) != (a.get("enabled"), a.get("locked")):
+                        d["track_state"] = {"was": [b.get("enabled"), b.get("locked")], "now": [a.get("enabled"), a.get("locked")]}
+            if (b is None or a is None or d["added"] or d["removed"] or d["zoom_changed"] or d["other_changed"]
+                    or d.get("renamed") or d.get("track_state") or d["count"][0] != d["count"][1]):
                 out[f"{kind} {t}"] = d
     return out
 
@@ -518,10 +534,13 @@ def unexpected_changes(diff: dict, track: int, added: set, removed: set, zooms: 
             if set(map(tuple, d["added"])) != added or set(map(tuple, d["removed"])) != removed:
                 bad.append(f"{key}: added {d['added']} removed {d['removed']}, expected added {sorted(added)} "
                            f"removed {sorted(removed)}")
-            if d["zoom_changed"] or d.get("renamed"):
-                bad.append(f"{key}: zoom or name changed {d['zoom_changed']} {d.get('renamed')}")
+            if d["zoom_changed"] or d["other_changed"] or d.get("renamed") or d.get("track_state"):
+                bad.append(f"{key}: items or track changed {d['zoom_changed']} {d['other_changed']} "
+                           f"{d.get('renamed')} {d.get('track_state')}")
             continue
-        if key == "video 1" and not d["added"] and not d["removed"] and not d.get("renamed") and None not in d["count"]:
+        if (key == "video 1" and not d["added"] and not d["removed"] and not d["other_changed"]
+                and not d.get("renamed") and not d.get("track_state") and None not in d["count"]
+                and d["count"][0] == d["count"][1]):
             for z in d["zoom_changed"]:
                 want = zooms.get(z["item"])
                 if want is not None and all(abs((n or 0) - w) < 1e-3 for n, w in zip(z["now"], want)):
@@ -556,6 +575,15 @@ def _write_diff(job: Path, name: str, before: dict, after: dict, diff: dict, bad
     out.write_text(json.dumps({"at": dt.datetime.now().isoformat(), "diff": diff, "unexpected": bad,
                                "before": before, "after": after}, indent=1))
     return out
+
+
+def _restore_quietly(tl, view: dict, log) -> None:
+    """restore_view inside a `finally`: a failure is logged, not raised, so it can't replace the error that stopped
+    the run (the state file is already saved)."""
+    try:
+        restore_view(tl, view, log)
+    except Exception as e:      # noqa: BLE001 - logged; the original error, if any, propagates
+        log(f"WARNING: could not restore In/Out and playhead: {e}")
 
 
 def _guard_current(p, timeline_id: str):
@@ -602,10 +630,17 @@ class TrackPlacer(Placement):
             zooms = {c["item"]: (c["zoom"], c["zoom"]) for c in self.state["crop_matched"] if c.get("item")}
             diff = diff_snapshots(before, after)
             bad = unexpected_changes(diff, track, added, set(), zooms)
+            on_track = {x[3]: (x[0], x[1]) for x in after["video"][str(track)]["items"] if x[3] in mine}
+            if len(on_track) != len(mine):
+                bad.append(f"video {track}: {len(mine) - len(on_track)} of the {len(mine)} items this run created are gone")
+            for r in self.state["placed"]:
+                if on_track.get(r["item"]) not in (None, (r["record_start"], r["record_end"])):
+                    bad.append(f"video {track}: {r['name']} is at {on_track[r['item']]}, placed at "
+                               f"{(r['record_start'], r['record_end'])}")
             self.state["diff"] = str(_write_diff(self.job, "place_track_diff.json", before, after, diff, bad).name)
             self.state["unexpected_changes"] = bad
             self.save()
-            restore_view(tl, self.state["saved_view"], self.log)
+            _restore_quietly(tl, self.state["saved_view"], self.log)
         check(not bad, "the timeline changed outside the target track: " + "; ".join(bad))
         self.log(f"snapshot diff: video {track} +{len(added)} items; "
                  f"{sum(1 for c in self.state['crop_matched'] if c.get('result') == 'matched')} crop-matched zooms on V1 "
@@ -616,7 +651,9 @@ class TrackPlacer(Placement):
 
     def _place(self, tl, track: int, rows: list[dict], skip_dynamic_zoom: bool) -> None:
         root = self.mp.GetRootFolder()
-        name = f"gigsteady {self.job.name}"
+        # its own bin: duplicate mode's undo deletes the clips in "gigsteady <job>", which would take media out from
+        # under these overlays if they shared it
+        name = f"gigsteady {self.job.name} (track)"
         folder = next((f for f in root.GetSubFolderList() if f.GetName() == name), None)
         if folder is None:
             folder = self.mp.AddSubFolder(root, name)
@@ -673,26 +710,32 @@ def undo_track(resolve, job: Path, timeline_id: str, log=print) -> dict:
             left = [it.GetUniqueId() for it in (tl.GetItemListInTrack("video", track) or []) if it.GetUniqueId() in ids]
             check(not left, f"DeleteClips returned {ok}; {len(left)} placed items still there")
             log(f"deleted {len(mine)} placed items from {st['track_name']!r}")
-        for c in st.get("crop_matched", []):
+        # newest first, so an item matched twice ends at its original zoom; each axis on its own, so a run stopped
+        # between setting ZoomX and ZoomY is put back too
+        for c in reversed(st.get("crop_matched", [])):
             it = v1.get(c.get("item")) if c.get("was") else None
             if it is None:
                 continue
-            now = (it.GetProperty("ZoomX"), it.GetProperty("ZoomY"))
-            if not all(abs((n or 0) - c["zoom"]) < 1e-3 for n in now):
-                log(f"crop match {c['record_start']}: zoom is now {now}, not the {c['zoom']} set; left as it is")
-                continue
+            got = {}
             for k in ("ZoomX", "ZoomY"):
-                it.SetProperty(k, c["was"][k])
-                check(abs(it.GetProperty(k) - c["was"][k]) < 1e-3, f"crop match {c['record_start']}: {k} not restored")
-            zooms[c["item"]] = (c["was"]["ZoomX"], c["was"]["ZoomY"])
-            reverted.append(c["record_start"])
-            log(f"crop match {c['record_start']}: zoom put back to {c['was']}")
+                now = it.GetProperty(k) or 0
+                if abs(now - c["zoom"]) < 1e-3:
+                    it.SetProperty(k, c["was"][k])
+                    check(abs(it.GetProperty(k) - c["was"][k]) < 1e-3, f"crop match {c['record_start']}: {k} not restored")
+                    got[k] = c["was"][k]
+                elif abs(now - c["was"][k]) >= 1e-3:
+                    log(f"crop match {c['record_start']}: {k} is now {now}, neither the {c['zoom']} set nor the "
+                        f"{c['was'][k]} before; left as it is")
+            if got:
+                zooms[c["item"]] = (it.GetProperty("ZoomX"), it.GetProperty("ZoomY"))
+                reverted.append(c["record_start"])
+                log(f"crop match {c['record_start']}: zoom put back to {c['was']}")
     finally:
         after = timeline_snapshot(tl)
         diff = diff_snapshots(before, after)
         bad = unexpected_changes(diff, track, set(), removed, zooms)
         _write_diff(job, "place_track_undo_diff.json", before, after, diff, bad)
-        restore_view(tl, view, log)
+        _restore_quietly(tl, view, log)
     check(not bad, "undo changed the timeline outside its own items: " + "; ".join(bad))
     st.update(undone=dt.datetime.now().isoformat(), undo_deleted=len(mine), undo_zoom_reverted=reverted)
     st_p.write_text(json.dumps(st, indent=1))

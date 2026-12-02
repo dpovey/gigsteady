@@ -60,8 +60,11 @@ differs, set from the original's `GetCDL`; the run stops only if it still differ
 When other work depends on a timeline's unique id, `resolve_place.py <job> --track <name> --timeline-id <id>` places
 on an existing, unlocked track of the current timeline instead, with the same per-shot steps and no duplicate. It
 refuses on another timeline or when anything sits in an overlay's span on that track, diffs a before/after snapshot
-of the whole timeline (`place_track_diff.json`) and stops on any change outside the track other than the crop
-matches' zooms, and its `--undo` deletes only the items it created (by unique id) and puts those zooms back.
+of the whole timeline (`place_track_diff.json`: every video item's position, transform and enable, and each track's
+name, enable and lock) and stops on any change outside the track other than the crop matches' zooms, or if one of
+its own items moved. Its media goes in its own bin, so a duplicate-mode undo of the same job can't remove it (that
+undo refuses while a track placement is live). `--undo` deletes only the items it created (by unique id) and puts
+those zooms back. Markers and grades on other items are not in the snapshot.
 Resolve API behaviours found along the way are noted in the code (for example: track enable
 reads `False` on a timeline that isn't current, and a flag on a multicam cut lands on the shared multicam clip, so
 `resolve_mark_cuts.py` marks cuts with timeline markers instead).
