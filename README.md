@@ -85,6 +85,11 @@ not, jumped 10%. Three rules in `src/gigsteady/edits.py` and `gigsteady eval bou
   show the same picture. Bigger steps are deliberate wide/tight cuts and pass; an editor's own small punch-in at an
   overlay boundary also fails and needs a look. On six delivered songs it fails the one jump and nothing else
   (`tests/fixtures/boundaries`).
+- **Check the edges.** `gigsteady eval overlays <job> --state <job>/place_state.json` samples frames from each overlay,
+  measures it as rendered and as placed (the item's zoom, rotation, pan and tilt), and fails an overlay when any one
+  border has a black edge: picture that is black and unchanged in every sampled frame, along at least a tenth of the
+  side. Dark crowd silhouettes carry grain from frame to frame and pass. It writes `overlays.json` and a frame sheet
+  (first, middle and last frame of each overlay, failing sides in red) to `<job>/report`.
 
 An OpenFX plugin front end is being explored: [docs/OFX-EXPLORATION.md](docs/OFX-EXPLORATION.md).
 
