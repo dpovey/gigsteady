@@ -14,7 +14,7 @@ samples a few frames per overlay and, per border, looks at the outermost lines (
 Each border is judged on its own, so a black edge on one side fails even when the other three are clean. With the
 job's place state, each frame is also measured as placed (the item's zoom, rotation, pan and tilt applied onto black,
 as the timeline shows it); without one, only the rendered file is measured. On one song's 11 overlays, the longest
-static-black run on any border line was 2.3% of the line, where a black edge runs the length of the side.
+static-black run on any border line was 1.7% of the line, where a black edge runs the length of the side.
 
 Not caught: fill that moves (a stabiliser crop that fails on some frames only; gigsteady's warp reflects, so its own
 outputs have none), fill thinner than about 2 lines at 4K, and a corner wedge shorter than RUN_MIN of the side.
@@ -183,7 +183,8 @@ def overlay_rows(job: Path, state: Path | None) -> tuple[list[dict], list[str]]:
 
 
 def check_overlay(m: dict, n_frames: int, threshold: float, timeline: tuple[int, int]) -> tuple[dict, list]:
-    """Measure one overlay (raw, and as placed when it has a transform). Returns (result, sheet tiles)."""
+    """Measure one overlay (raw, and as placed when it has a transform). Returns (result, sheet tiles). It fails when
+    either fails: a black edge in the rendered file fails even if the placed zoom would crop it away (conservative)."""
     w, h, fps = probe(m["output"])
     fs = sample_frames(int(m["place_start"]), int(m["place_end"]), n_frames)
     show = {fs[0], fs[len(fs) // 2], fs[-1]}

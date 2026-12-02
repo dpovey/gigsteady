@@ -248,3 +248,68 @@ def test_duplicate_mode_places_on_a_new_v2_and_undo_deletes_it(tmp_path):
     place.undo(w, job, log=lambda *a: None)
     assert place.find_timeline(w.project, "Main gigsteady") is None
     assert w.project.mp.root.GetSubFolderList() == []
+
+
+# ---- review fixes (2026-12-03) ---------------------------------------------------------------------------------
+
+def test_track_mode_uses_its_own_bin_and_duplicate_undo_waits_for_it(tmp_path):
+    """Duplicate-mode undo deletes the clips in its bin; track-mode overlays must never play from that bin."""
+    w, tl, job, rows, its = scene(tmp_path, copy_cdl=False)
+    place.Placer(w, job, "Main", "Main gigsteady", log=lambda *a: None).run(rows)
+    w.project.current = tl
+    run_track(w, tl, job, rows)
+    bins = [f.GetName() for f in w.project.GetMediaPool().GetRootFolder().GetSubFolderList()]
+    assert f"gigsteady {job.name}" in bins and f"gigsteady {job.name} (track)" in bins
+    with pytest.raises(Mismatch, match="place_track_state.json is live"):
+        place.undo(w, job, log=lambda *a: None)
+
+
+def test_every_item_an_append_returns_is_recorded_before_the_count_check(tmp_path, monkeypatch):
+    w, tl, job, rows, its = scene(tmp_path, crop_match=False)
+    mp = w.project.GetMediaPool()
+    real = type(mp).AppendToTimeline
+
+    def twice(self, infos):                 # e.g. linked audio comes back as a second item
+        return real(self, infos) + real(self, infos)
+    monkeypatch.setattr(type(mp), "AppendToTimeline", twice)
+    with pytest.raises(Mismatch, match="append returned 2"):
+        place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId(), log=lambda *a: None).run(rows)
+    st = json.loads((job / place.TrackPlacer.STATE).read_text())
+    assert len(st["created"]["items"]) == 2
+    monkeypatch.setattr(type(mp), "AppendToTimeline", real)
+    place.undo_track(w, job, tl.GetUniqueId(), log=lambda *a: None)
+    assert [i.GetUniqueId() for i in tl.GetItemListInTrack("video", 2)] == [its["other"].GetUniqueId()]
+
+
+def test_undo_puts_back_a_half_set_zoom(tmp_path):
+    """A run stopped between ZoomX and ZoomY: undo reverts the axis it set and leaves the other."""
+    w, tl, job, rows, its = scene(tmp_path)
+    run_track(w, tl, job, rows)
+    its["next"].SetProperty("ZoomY", 1.0)        # as if the stop came before ZoomY was set
+    st = place.undo_track(w, job, tl.GetUniqueId(), log=lambda *a: None)
+    assert (its["next"].GetProperty("ZoomX"), its["next"].GetProperty("ZoomY")) == (1.0, 1.0)
+    assert st["undo_zoom_reverted"] == [1100]
+
+
+def test_the_snapshot_diff_sees_pan_enable_and_track_lock(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path)
+    b = place.timeline_snapshot(tl)
+    its["graded"].SetProperty("Pan", 40.0)
+    tl.tracks["video"][2]["locked"] = True
+    d = place.diff_snapshots(b, place.timeline_snapshot(tl))
+    bad = place.unexpected_changes(d, 2, set(), set(), {})
+    assert any(x.startswith("video 1") for x in bad) and any(x.startswith("video 3") for x in bad)
+    assert d["video 1"]["other_changed"] and d["video 3"]["track_state"]["now"][1] is True
+
+
+def test_track_mode_fails_when_one_of_its_own_items_moved(tmp_path, monkeypatch):
+    w, tl, job, rows, its = scene(tmp_path, crop_match=False)
+    real = place.Placement.crop_match
+
+    def move_own(self, v1):
+        real(self, v1)
+        mine = [i for i in tl.GetItemListInTrack("video", 2) if i.GetUniqueId() in self.state["created"]["items"]]
+        mine[0].start, mine[0].end = mine[0].start + 5, mine[0].end + 5
+    monkeypatch.setattr(place.Placement, "crop_match", move_own)
+    with pytest.raises(Mismatch, match="placed at"):
+        place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId(), log=lambda *a: None).run(rows)
