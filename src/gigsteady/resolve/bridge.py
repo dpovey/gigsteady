@@ -44,6 +44,15 @@ def connect(injected=None):
     return r
 
 
+def _library(pm) -> dict:
+    """Current project library. Resolve 21.2.1 deprecates GetCurrentDatabase for GetCurrentProjectLibrary.
+
+    hasattr() is always True on Resolve's script objects (an unknown name comes back as None), so test callable.
+    """
+    f = getattr(pm, "GetCurrentProjectLibrary", None)
+    return f() if callable(f) else pm.GetCurrentDatabase()
+
+
 def state(resolve) -> dict:
     """Read-only snapshot: project, timeline, render status. Never reads clip properties while rendering."""
     pm = resolve.GetProjectManager()
@@ -51,7 +60,7 @@ def state(resolve) -> dict:
     tl = p.GetCurrentTimeline() if p else None
     out = {"page": resolve.GetCurrentPage(), "project": p.GetName() if p else None,
            "rendering": bool(p and p.IsRenderingInProgress()),
-           "database": pm.GetCurrentDatabase(), "timeline": None}
+           "library": _library(pm), "timeline": None}
     if tl:
         out["timeline"] = {"name": tl.GetName(), "start": tl.GetStartFrame(), "end": tl.GetEndFrame(),
                            "fps": tl.GetSetting("timelineFrameRate"), "video_tracks": tl.GetTrackCount("video"),
