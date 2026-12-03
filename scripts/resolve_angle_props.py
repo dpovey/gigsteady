@@ -7,12 +7,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from gigsteady.resolve.bridge import connect, guard  # noqa: E402
 from gigsteady.resolve.place import find_timeline  # noqa: E402
 
+if len(sys.argv) < 2:          # before connecting, so the usage shows even with Resolve closed
+    sys.exit(__doc__)
 guard()
 p = connect().GetProjectManager().GetCurrentProject()
 if p.IsRenderingInProgress():
     sys.exit("render in progress")
-if len(sys.argv) < 2:
-    sys.exit(__doc__)
 name = sys.argv[1]
 tl = find_timeline(p, name)
 for t in range(1, tl.GetTrackCount("video") + 1):
