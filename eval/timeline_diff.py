@@ -12,7 +12,8 @@ placer's log).
 --expect-colour takes one or more apply lists (items with record_in/record_out or item_start/item_end, and a `lut`
 or `set_cdl`, not `held`): cuts the grade changes when the two renders differ in grading (an ungraded master
 against a graded timeline). Those cuts aren't flagged for colour, and a cut not replaced is reported "graded
-(expected)" rather than DIFFERS. A second-hand placement log and an ungraded master gave a correct delivery a page of
+(expected)" rather than DIFFERS, after a check that its edges sit where the master's do (a frame slip at the timing
+probes, or an edge correlation under CONTENT_MIN, still flags it). A second-hand placement log and an ungraded master gave a correct delivery a page of
 false flags (one song, 2026-12-03).
 
 Per placed cut, each frame of the stabilised render is registered to the master's frame (affine ECC on 480 px grey,
@@ -162,6 +163,40 @@ def diff_unchanged(pairs: Iterable[tuple[np.ndarray, np.ndarray]]) -> tuple[int,
     return count, (total / (count * d.size) if count else float("nan")), peak
 
 
+CONTENT_MIN = 0.5   # edge correlation under which a graded cut is "different content": the same frame regraded keeps
+                    # its edges (corr near 1); another take or a black frame does not. Deliberately loose, gross check.
+
+
+def edges(f: np.ndarray) -> np.ndarray:
+    """Zero-mean, unit-norm Sobel magnitude of the grey frame at 240x135: where the edges are, not how bright."""
+    g = cv2.resize(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), (240, 135), interpolation=cv2.INTER_AREA).astype(np.float32)
+    e = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
+    e -= e.mean()
+    return e / (np.linalg.norm(e) + 1e-6)
+
+
+def graded_content(pairs: Iterable[tuple[np.ndarray, np.ndarray]], n: int) -> tuple[list[int], float | None]:
+    """For a cut graded on one render only: at the timing probes, the offset (-NEIGH..+NEIGH) whose master frame's
+    edges best match the other render's, and the median edge correlation at offset 0. A grade moves colour, not edges,
+    so a majority non-zero offset is a timing slip and a low correlation is different content."""
+    probe = probe_frames(n)
+    want = {f + d for f in probe for d in range(-NEIGH, NEIGH + 1)}
+    me, se = {}, {}
+    for k, (m, st) in enumerate(pairs):
+        if k in want:
+            me[k] = edges(m)
+        if k in probe:
+            se[k] = edges(st)
+    offs, c0 = [], []
+    for f in probe:
+        if f not in se:
+            continue
+        cs = {d: float((se[f] * me[f + d]).sum()) for d in range(-NEIGH, NEIGH + 1) if f + d in me}
+        offs.append(max(cs, key=cs.get))
+        c0.append(cs.get(0, 0.0))
+    return offs, (float(np.median(c0)) if c0 else None)
+
+
 def probe_frames(n: int) -> list[int]:
     """The TIMING_POINTS frames of an n-frame cut tested for a better match one or two frames away."""
     return sorted({int(round(n * (j + 1) / (TIMING_POINTS + 1))) for j in range(TIMING_POINTS)})
@@ -303,7 +338,13 @@ def main() -> None:
             else:
                 v = "identical" if max_abs == 0 else ("near" if mean_abs < 0.5 else "DIFFERS")
                 if v != "identical" and row["graded"]:
-                    v = "graded (expected)"
+                    # colour is expected to differ; timing and content are not
+                    offs, c0 = graded_content(paired(a.master, a.stab, k, n), n)
+                    t = timing_verdict(offs)
+                    row.update(timing_offsets=" ".join(map(str, offs)), edge_corr=c0 and round(c0, 3))
+                    flags = ([f"timing {t:+d}"] if t is not None else []) + \
+                            ([f"content (edge corr {c0:.2f})"] if c0 is not None and c0 < CONTENT_MIN else [])
+                    v = "CHECK: graded, " + ", ".join(flags) if flags else "graded (expected)"
                 row.update(mean_abs=round(mean_abs, 3), max_abs=max_abs, verdict=v)
             rows.append(row)
             print(row, flush=True)
