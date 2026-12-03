@@ -1,8 +1,8 @@
 """Where the sample media lives on this machine. Nothing is assumed: set the variables or the
 footage tests skip.
 
-  GIGSTEADY_MEDIA_SYD26  the folder holding PHOTOPIT_ROAMING/, STATIC DESKCAM/ (Sydney 2026 cards)
-  GIGSTEADY_MEDIA_BOTTB  the folder holding Footage/CAM A (Roaming)/ (Brisbane FX3)
+  GIGSTEADY_MEDIA_SYD26  the folder holding PHOTOPIT_ROAMING/, STATIC DESKCAM/ (the pit and desk camera cards)
+  GIGSTEADY_MEDIA_BOTTB  the folder holding Footage/CAM A (Roaming)/ (the roaming FX3 clip)
   GIGSTEADY_DEV_DIR      scratch folder for rendered test output; default <GIGSTEADY_MEDIA_SYD26>/gigsteady/dev
                          (full-resolution renders stay off the boot disk), else the temp dir
   GIGSTEADY_PROTO        the pit-stabilise prototype data folder (gyro/, lockoff/)

@@ -113,3 +113,50 @@ def test_diff_unchanged_matches_whole_array_mean_and_max():
     count, mean_abs, max_abs = td.diff_unchanged(zip(a, b))
     d = np.abs(np.stack(a).astype(np.int16) - np.stack(b).astype(np.int16))
     assert (count, mean_abs, max_abs) == (3, d.mean(), d.max())
+
+
+# ---- placement state from any placer, and cuts expected to change colour (2026-12-04) ---------------------------
+
+def test_load_placed_finds_either_state_file_or_the_one_given(tmp_path):
+    import json
+    import pytest
+    with pytest.raises(SystemExit, match="no placement state"):
+        td.load_placed(tmp_path)
+    (tmp_path / "place_track_state.json").write_text(json.dumps({"placed": [{"name": "A_1", "transform": {}}]}))
+    placed, p = td.load_placed(tmp_path)
+    assert list(placed) == ["A_1"] and p.name == "place_track_state.json"
+    other = tmp_path / "editor_log.json"
+    other.write_text(json.dumps({"placed": [{"name": "B_2"}]}))
+    assert list(td.load_placed(tmp_path, other)[0]) == ["B_2"]
+    other.write_text("{}")
+    with pytest.raises(SystemExit, match="no 'placed' list"):
+        td.load_placed(tmp_path, other)
+
+
+def test_expected_colour_takes_graded_unheld_items_whole(tmp_path):
+    import json
+    lut = tmp_path / "apply_final.json"
+    lut.write_text(json.dumps({"items": [
+        {"record_in": 100, "record_out": 200, "lut": "/l/a.cube", "held": False},
+        {"record_in": 200, "record_out": 300, "lut": None, "held": False},
+        {"record_in": 300, "record_out": 400, "lut": "/l/b.cube", "held": True}]}))
+    cdl = tmp_path / "apply_list_for_video.json"
+    cdl.write_text(json.dumps({"apply": [{"record_in": 450, "record_out": 480, "item_start": 440, "item_end": 500,
+                                          "set_cdl": {"Slope": "1 1 1"}}]}))
+    r = td.expected_colour([lut, cdl])
+    assert r == [(100, 200), (440, 500)]
+    assert td.graded(150, 160, r) and td.graded(495, 520, r) and not td.graded(200, 300, r)
+
+
+def test_graded_content_passes_a_regrade_and_flags_a_slip_and_other_content():
+    rng = np.random.default_rng(3)
+    base = [np.clip(rng.normal(120, 40, (270, 480, 3)), 0, 255).astype(np.uint8) for _ in range(40)]
+    graded = [np.clip(f.astype(np.float32) * 0.8 + 20, 0, 255).astype(np.uint8) for f in base]   # a grade
+    offs, c0 = td.graded_content(zip(base, graded), 40)
+    assert td.timing_verdict(offs) is None and c0 > 0.9
+    slipped = graded[1:] + graded[-1:]                     # the graded render runs one frame early
+    offs, _ = td.graded_content(zip(base, slipped), 40)
+    assert td.timing_verdict(offs) == 1
+    other = [np.clip(rng.normal(120, 40, (270, 480, 3)), 0, 255).astype(np.uint8) for _ in range(40)]
+    _, c0 = td.graded_content(zip(base, other), 40)
+    assert c0 < td.CONTENT_MIN

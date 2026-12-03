@@ -1,7 +1,8 @@
 """A small in-memory stand-in for the parts of the DaVinci Resolve scripting API that gigsteady.resolve.place calls.
 
 Behaviour knobs model what Resolve was seen to do: `copy_cdl=False` makes CopyGrades leave the CDL behind,
-`setcdl_works=False` makes SetCDL a no-op, `with_cdl_api=False` removes GetCDL/SetCDL (older Resolve). Item and
+`setcdl_works=False` makes SetCDL a no-op, `with_cdl_api=False` removes GetCDL/SetCDL (older Resolve), `copy_lut=False` makes CopyGrades leave
+the LUTs behind, `setlut_works=False` makes NodeGraph.SetLUT a no-op. Item and
 timeline ids are counters, so tests can assert exactly which items a step touched."""
 from __future__ import annotations
 
@@ -35,6 +36,12 @@ class NodeGraph:
 
     def GetLUT(self, i):
         return self.item.nodes[i - 1]["lut"]
+
+    def SetLUT(self, i, path):
+        self.item.w.setlut_calls.append((i, path))
+        if self.item.w.setlut_works:
+            self.item.nodes[i - 1]["lut"] = path
+        return self.item.w.setlut_works
 
 
 class MediaPoolItem:
@@ -119,7 +126,7 @@ class TimelineItem:
 
     def CopyGrades(self, targets):
         for t in targets:
-            t.nodes = [{"lut": n["lut"], "cdl": dict(n["cdl"]) if (self.w.copy_cdl and n["cdl"]) else
+            t.nodes = [{"lut": n["lut"] if self.w.copy_lut else "", "cdl": dict(n["cdl"]) if (self.w.copy_cdl and n["cdl"]) else
                         (dict(IDENTITY) if n["cdl"] else n["cdl"])} for n in self.nodes]
         return True
 
@@ -305,9 +312,10 @@ class Project:
 class World:
     """resolve.GetProjectManager().GetCurrentProject() -> project."""
 
-    def __init__(self, copy_cdl=True, setcdl_works=True, with_cdl_api=True):
+    def __init__(self, copy_cdl=True, setcdl_works=True, with_cdl_api=True, copy_lut=True, setlut_works=True):
         self.copy_cdl, self.setcdl_works, self.with_cdl_api = copy_cdl, setcdl_works, with_cdl_api
-        self.setcdl_calls, self.imports = [], []
+        self.copy_lut, self.setlut_works = copy_lut, setlut_works
+        self.setcdl_calls, self.setlut_calls, self.imports = [], [], []
         self.project = Project(self, "Show")
 
     def GetProjectManager(self):

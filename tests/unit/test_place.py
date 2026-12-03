@@ -63,7 +63,7 @@ def test_copygrades_carries_cdl():
     w = World(copy_cdl=True)
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}])
-    assert place.copy_grade(o, n, "s", log=lambda *a: None) == "CopyGrades"
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "CopyGrades")
     assert w.setcdl_calls == []
 
 
@@ -72,7 +72,7 @@ def test_copygrades_drops_cdl_then_setcdl_fallback_fixes_it():
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}, {"lut": "", "cdl": None}, {"lut": "", "cdl": dict(IDENTITY)}])
     logs = []
-    assert place.copy_grade(o, n, "s", log=logs.append) == "SetCDL fallback"
+    assert place.copy_grade(o, n, "s", log=logs.append) == ("CopyGrades", "SetCDL fallback")
     assert [c["NodeIndex"] for c in w.setcdl_calls] == ["1"]          # only the node that differed; no-CDL node left
     assert w.setcdl_calls[0]["Saturation"] == "1.05"
     assert n.GetCDL(1)["Slope"] == GRADED["Slope"] and n.GetCDL(2) is None
@@ -91,11 +91,11 @@ def test_no_getcdl_api_compares_luts_only():
     w = World(copy_cdl=False, with_cdl_api=False)
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}])
-    assert place.copy_grade(o, n, "s", log=lambda *a: None) == "unchecked (no GetCDL)"
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "unchecked (no GetCDL)")
     n.nodes[0]["lut"] = "other"
-    o.CopyGrades = lambda t: True        # a CopyGrades that carried nothing: the LUT check still stops it
-    with pytest.raises(Mismatch, match="LUTs"):
-        place.copy_grade(o, n, "s", log=lambda *a: None)
+    o.CopyGrades = lambda t: True        # a CopyGrades that carried nothing: the LUT fallback still sets it
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("SetLUT fallback", "unchecked (no GetCDL)")
+    assert n.GetNodeGraph().GetLUT(1) == "x"
 
 
 def test_cdl_compare_ignores_number_formatting():
@@ -248,6 +248,34 @@ def test_duplicate_mode_places_on_a_new_v2_and_undo_deletes_it(tmp_path):
     place.undo(w, job, log=lambda *a: None)
     assert place.find_timeline(w.project, "Main gigsteady") is None
     assert w.project.mp.root.GetSubFolderList() == []
+
+
+# ---- LUT fallback (2026-12-04: CopyGrades dropped the LUT on 6 of 6 overlays on one delivery) ------------------
+
+def test_copygrades_drops_the_lut_then_setlut_fallback_fixes_it():
+    w = World(copy_lut=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "Show/a_c001.cube", "cdl": dict(IDENTITY)}, {"lut": "", "cdl": None}])
+    logs = []
+    assert place.copy_grade(o, n, "s", log=logs.append) == ("SetLUT fallback", "CopyGrades")
+    assert w.setlut_calls == [(1, "Show/a_c001.cube")]               # only the node that differed
+    assert n.GetNodeGraph().GetLUT(1) == "Show/a_c001.cube" and "nodes [1]" in logs[0]
+
+
+def test_setlut_that_does_not_take_stops():
+    w = World(copy_lut=False, setlut_works=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "Show/a_c001.cube", "cdl": dict(IDENTITY)}])
+    with pytest.raises(Mismatch, match="after the SetLUT fallback"):
+        place.copy_grade(o, n, "s", log=lambda *a: None)
+
+
+def test_both_dropped_both_fall_back_and_the_run_counts_them(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path, crop_match=False, copy_lut=False, copy_cdl=False)
+    tp, st, logs = run_track(w, tl, job, rows)
+    graded = next(x for x in st["placed"] if x["record_start"] == 2000)
+    assert (graded["lut_how"], graded["cdl_how"]) == ("SetLUT fallback", "SetCDL fallback")
+    assert st["lut_fallbacks"] == 1 and "lut_fallback=1" in tp.summary()
 
 
 # ---- review fixes (2026-12-03) ---------------------------------------------------------------------------------
