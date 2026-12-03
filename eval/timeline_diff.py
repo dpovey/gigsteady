@@ -22,7 +22,7 @@ roll, a shift that moves (that's the stabilisation). Anything else is reported: 
 angle transform), a scale off the crop (transform composed wrong), a better match one or two frames away (timing),
 colour or level shifts after alignment. Cuts that weren't replaced must be identical.
 
-Two rules keep the flags to real findings (You Oughta Know, Sydney 2026, two false flags out of three):
+Two rules keep the flags to real findings (one delivered song: two false flags out of three):
 - Framing is judged against the stabiliser's zoom only where the editor left the cut at the angle's own sizing.
   Under the editor's own crop (place_state.json `transform` Zoom over the angle's zoom in shots.json, away from 1)
   the overlay registers at the master's framing, so the reference is 1.0: SD 273742 (1.575 = a 1.5 crop over the
