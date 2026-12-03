@@ -10,7 +10,7 @@
   written to the job; any change outside the target track, other than the crop matches' V1 zooms, stops the run.
 
 Both modes run the same per-shot steps (Placement.place_shot, Placement.crop_match): append with an exclusive
-endFrame, colour group, CopyGrades with LUT and CDL read-back (and a SetCDL fallback, copy_grade), the composed
+endFrame, colour group, CopyGrades with LUT and CDL read-back (and SetLUT/SetCDL fallbacks, copy_grade), the composed
 transform, then the crop matches. Each step is one change, read back before the next; the first mismatch stops the
 run (raise Mismatch). Everything created is recorded in the job's state file as it is made.
 
@@ -142,20 +142,42 @@ def cdl_args(node: int, c: dict) -> dict:
             "Saturation": str(c["Saturation"])}
 
 
-def copy_grade(orig, new, name: str, log=print) -> str:
-    """CopyGrades orig -> new, read back node count and LUTs, then the CDLs. When CopyGrades didn't carry a CDL, set
-    each node's CDL on new from orig's GetCDL (nodes with no CDL are left alone) and read back again; stop only if it
-    still differs. Returns how the CDL got there: "CopyGrades", "SetCDL fallback", or "unchecked (no GetCDL)"."""
+def lut_diff(og, ng, n: int) -> list[int]:
+    """Nodes 1..n whose LUT path differs (None and "" are the same: no LUT)."""
+    return [i for i in range(1, n + 1) if (og.GetLUT(i) or "") != (ng.GetLUT(i) or "")]
+
+
+def copy_grade(orig, new, name: str, log=print) -> tuple[str, str]:
+    """CopyGrades orig -> new, then read back node count, LUTs and CDLs, with a fallback for each.
+
+    CopyGrades has returned without carrying the LUT (6 of 6 overlays on one delivery) or the CDL (6 of 6 on two
+    others). When a node's LUT differs, set it on new's node graph from orig's GetLUT (SetLUT(i, "") clears one) and
+    read back; when a CDL differs, set each node's CDL from orig's GetCDL (nodes with no CDL are left alone) and read
+    back. Stop only if the node count differs or a read-back still differs after its fallback. Returns
+    (lut_how, cdl_how): "CopyGrades" or "SetLUT fallback"; "CopyGrades", "SetCDL fallback" or "unchecked (no GetCDL)".
+    """
     orig.CopyGrades([new])
     og, ng = orig.GetNodeGraph(), new.GetNodeGraph()
     n = og.GetNumNodes()
-    check(n == ng.GetNumNodes() and all(og.GetLUT(i) == ng.GetLUT(i) for i in range(1, n + 1)),
-          f"{name}: grade read-back (LUTs)")
+    check(n == ng.GetNumNodes(), f"{name}: grade read-back: {ng.GetNumNodes()} nodes, the original has {n}")
+    lut_how = "CopyGrades"
+    bad = lut_diff(og, ng, n)
+    if bad:
+        check(callable(getattr(ng, "SetLUT", None)),
+              f"{name}: CopyGrades left the LUT different on nodes {bad} and this Resolve has no NodeGraph.SetLUT")
+        log(f"{name}: CopyGrades didn't carry the LUT on nodes {bad}; setting it from the original")
+        for i in bad:
+            ng.SetLUT(i, og.GetLUT(i) or "")
+        ng = new.GetNodeGraph()
+        still = lut_diff(og, ng, n)
+        check(not still, f"{name}: LUT read-back after the SetLUT fallback differs on nodes {still}: "
+                         f"{[og.GetLUT(i) for i in still]} vs {[ng.GetLUT(i) for i in still]}")
+        lut_how = "SetLUT fallback"
     if not callable(getattr(orig, "GetCDL", None)):
-        return "unchecked (no GetCDL)"
+        return lut_how, "unchecked (no GetCDL)"
     bad = cdl_diff(orig, new, n)
     if not bad:
-        return "CopyGrades"
+        return lut_how, "CopyGrades"
     check(callable(getattr(new, "SetCDL", None)),
           f"{name}: CopyGrades left the CDL different on nodes {bad} and this Resolve has no SetCDL")
     log(f"{name}: CopyGrades didn't carry the CDL on nodes {bad}; setting it from the original")
@@ -166,7 +188,7 @@ def copy_grade(orig, new, name: str, log=print) -> str:
     still = cdl_diff(orig, new, n)
     check(not still, f"{name}: CDL read-back after the SetCDL fallback differs on nodes {still}: "
                      f"{[orig.GetCDL(i) for i in still]} vs {[new.GetCDL(i) for i in still]}")
-    return "SetCDL fallback"
+    return lut_how, "SetCDL fallback"
 
 
 def save_view(tl) -> dict:
@@ -253,7 +275,7 @@ class Placement:
             it.AssignToColorGroup(g)
             check(it.GetColorGroup() is not None and it.GetColorGroup().GetName() == g.GetName(),
                   f"{m['name']}: colour group")
-        cdl_how = copy_grade(orig, it, m["name"], self.log)
+        lut_how, cdl_how = copy_grade(orig, it, m["name"], self.log)
         if cdl_how.startswith("unchecked") and not self.state.get("cdl_check_skipped"):
             self.state["cdl_check_skipped"] = True
             self.log("this Resolve has no TimelineItem.GetCDL: grade read-back compares LUTs only")
@@ -271,14 +293,15 @@ class Placement:
             self.log(f"{m['name']}: {100 * (extra - 1):.1f}% tighter from covering its rotation, pan and tilt "
                      "(on top of the stabiliser's crop)")
         rec = {"name": m["name"], "record_start": m["record_start"], "record_end": m["record_end"],
-               "item": it.GetUniqueId(), "cover_extra": round(extra, 4), "group_by": how, "cdl_how": cdl_how,
+               "item": it.GetUniqueId(), "cover_extra": round(extra, 4), "group_by": how, "lut_how": lut_how, "cdl_how": cdl_how,
                "editor_zoom": props.get("ZoomX", 1.0), "stab_zoom": m.get("stab_zoom"), "angle_zoom": angle_zoom,
                "original": orig.GetUniqueId(), "nodes": ng.GetNumNodes(),
                "lut": ng.GetLUT(1) if ng.GetNumNodes() else None, "group": g.GetName() if g else None, "transform": tr}
         self.state["placed"].append(rec)
         self.state["cdl_fallbacks"] = sum(x["cdl_how"] == "SetCDL fallback" for x in self.state["placed"])
+        self.state["lut_fallbacks"] = sum(x.get("lut_how") == "SetLUT fallback" for x in self.state["placed"])
         self.save()
-        self.log(m["name"], "placed", tr, f"CDL by {cdl_how}")
+        self.log(m["name"], "placed", tr, f"LUT by {lut_how}, CDL by {cdl_how}")
         return rec
 
     def crop_match(self, v1: dict) -> None:
@@ -319,7 +342,7 @@ class Placement:
 
     def summary(self) -> str:
         return (f"placed={len(self.state['placed'])} skipped={len(self.state['skipped'])} "
-                f"cdl_fallback={self.state.get('cdl_fallbacks', 0)}")
+                f"lut_fallback={self.state.get('lut_fallbacks', 0)} cdl_fallback={self.state.get('cdl_fallbacks', 0)}")
 
 
 def frame_of(tl) -> tuple[int, int]:
