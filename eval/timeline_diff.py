@@ -3,8 +3,17 @@ difference that ISN'T stabilisation: timing, colour/levels, rotation, framing, a
 replaced.
 
 Usage: .venv/bin/python eval/timeline_diff.py <master.mov> <stab.mov> <range_start> <items.json> <job_dir> [--out f.csv]
+           [--state <placement state>] [--expect-colour <apply list> ...]
 Both renders start at record frame <range_start>. items.json is scripts/resolve_items.py output (V1 cuts),
-job_dir holds manifest.json and place_state.json.
+job_dir holds manifest.json and the placement state: place_state.json (duplicate mode), place_track_state.json
+(existing-track mode), or any file with a `placed` list of {name, transform} given with --state (an editor's own
+placer's log).
+
+--expect-colour takes one or more apply lists (items with record_in/record_out or item_start/item_end, and a `lut`
+or `set_cdl`, not `held`): cuts the grade changes when the two renders differ in grading (an ungraded master
+against a graded timeline). Those cuts aren't flagged for colour, and a cut not replaced is reported "graded
+(expected)" rather than DIFFERS. A second-hand placement log and an ungraded master gave a correct delivery a page of
+false flags (one song, 2026-12-03).
 
 Per placed cut, each frame of the stabilised render is registered to the master's frame (affine ECC on 480 px grey,
 started from the stabiliser's crop). Expected: scale = the stabiliser's zoom, rotation within the stabiliser's own
@@ -41,6 +50,43 @@ TIMING_POINTS = 5          # frames per cut tested for a better match one or two
 NEIGH = 2                  # the probe compares master frames f-NEIGH..f+NEIGH
 FRAME_BYTES = W * H * 3
 FRAMING_TOL = 0.01
+
+
+STATE_FILES = ("place_state.json", "place_track_state.json")
+
+
+def load_placed(job: Path, state: Path | None = None) -> tuple[dict, Path]:
+    """{name: placed record} from the placement state: ``state`` if given, else the first of STATE_FILES in the job."""
+    paths = [state] if state else [job / f for f in STATE_FILES]
+    for p in paths:
+        if p and p.exists():
+            st = json.loads(p.read_text())
+            if "placed" not in st:
+                raise SystemExit(f"{p}: no 'placed' list")
+            return {x["name"]: x for x in st["placed"]}, p
+    raise SystemExit(f"no placement state: looked for {', '.join(str(p) for p in paths)}; pass --state <file> "
+                     "(any JSON with a 'placed' list of {name, transform})")
+
+
+def expected_colour(paths: list[Path]) -> list[tuple[int, int]]:
+    """Record ranges [in, out) the apply lists grade: items with a lut or set_cdl that aren't held. Whole items
+    (item_start/item_end) when the list carries them."""
+    out = []
+    for p in paths:
+        d = json.loads(Path(p).read_text())
+        for it in d.get("items", d.get("apply", [])):
+            if it.get("held") or not (it.get("lut") or it.get("set_cdl")):
+                continue
+            a = it.get("item_start", it.get("record_in"))
+            b = it.get("item_end", it.get("record_out"))
+            if a is None or b is None:
+                raise SystemExit(f"{p}: an apply item has no record range: {it}")
+            out.append((int(a), int(b)))
+    return out
+
+
+def graded(lo: int, hi: int, ranges: list[tuple[int, int]]) -> bool:
+    return any(a < hi and b > lo for a, b in ranges)
 
 
 def composed_crop(transform: dict | None, angle_transform: dict | None = None) -> bool:
@@ -216,13 +262,19 @@ def main() -> None:
     ap.add_argument("--step", type=int, default=2, help="register every Nth frame")
     ap.add_argument("--unchanged", nargs="*", default=[],
                     help="placed cuts whose overlay is disabled: must match master exactly")
+    ap.add_argument("--state", type=Path, help="placement state (default: place_state.json or "
+                                               "place_track_state.json in the job)")
+    ap.add_argument("--expect-colour", nargs="*", type=Path, default=[],
+                    help="apply lists of cuts graded on the stabilised timeline but not on the master")
     a = ap.parse_args()
     all_items = json.loads(a.items.read_text())["items"]
     items = [i for i in all_items if i["track"] == 1]
     overlays = [(i["start"], i["end"]) for i in all_items if i["track"] > 1 and i["type"] not in (None,)]
     man = {m["name"]: m for m in json.loads((a.job / "manifest.json").read_text())}
-    st = json.loads((a.job / "place_state.json").read_text())
-    placed = {p["name"]: p for p in st["placed"] if p["name"] not in a.unchanged}
+    placed_all, state_p = load_placed(a.job, a.state)
+    placed = {k: v for k, v in placed_all.items() if k not in a.unchanged}
+    colour = expected_colour(a.expect_colour)
+    print(f"placement state: {state_p}; {len(colour)} cuts expected to change colour", flush=True)
     shots_file = a.job / "shots.json"
     angle_tr = ({s["name"]: s.get("angle_transform") for s in json.loads(shots_file.read_text())}
                 if shots_file.exists() else {})
@@ -241,6 +293,7 @@ def main() -> None:
         name = f"{tag}_rec{it['start']}"
         k, n = lo - a.range_start, hi - lo
         row = {"cut": name, "angle": ang, "rec_start": lo, "frames": n, "placed": name in placed,
+               "graded": graded(lo, hi, colour),
                # titles composited over a moved background differ at their edges; that's expected
                "under_title_frames": sum(max(0, min(hi, e) - max(lo, b)) for b, e in overlays)}
         if name not in placed:
@@ -248,8 +301,10 @@ def main() -> None:
             if not row["frames"]:  # a render ran out before this cut: nothing compared is not a pass
                 row.update(verdict="NO FRAMES")
             else:
-                row.update(mean_abs=round(mean_abs, 3), max_abs=max_abs,
-                           verdict="identical" if max_abs == 0 else ("near" if mean_abs < 0.5 else "DIFFERS"))
+                v = "identical" if max_abs == 0 else ("near" if mean_abs < 0.5 else "DIFFERS")
+                if v != "identical" and row["graded"]:
+                    v = "graded (expected)"
+                row.update(mean_abs=round(mean_abs, 3), max_abs=max_abs, verdict=v)
             rows.append(row)
             print(row, flush=True)
             continue
@@ -287,7 +342,9 @@ def main() -> None:
         t = timing_verdict(offs)
         if t is not None:
             flags.append(f"timing {t:+d}")
-        if np.abs(dc[:, 0]).max() > 2 or np.abs(dc[:, 1]).max() > 3 or np.abs(dc[:, 3]).max() > 3:
+        if row["graded"]:
+            row["colour_note"] = "graded (expected): " + colour_note(dc)
+        elif np.abs(dc[:, 0]).max() > 2 or np.abs(dc[:, 1]).max() > 3 or np.abs(dc[:, 3]).max() > 3:
             flags.append(f"colour/levels ({colour_note(dc)})")
         row["verdict"] = "ok" if not flags else "CHECK: " + ", ".join(flags)
         rows.append(row)
@@ -299,7 +356,7 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=keys)
         w.writeheader()
         w.writerows(rows)
-    bad = [r for r in rows if r["verdict"] not in ("identical", "ok")]
+    bad = [r for r in rows if r["verdict"] not in ("identical", "ok", "graded (expected)")]
     print(f"TIMELINE DIFF {len(rows)} cuts, {sum(r['placed'] for r in rows)} placed, {len(bad)} to check -> {out}")
     for r in bad:
         print("  ", r["cut"], r["verdict"])

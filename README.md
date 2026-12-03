@@ -54,7 +54,8 @@ shots through an FCPXML export (`shots_from_fcpxml.py`), and place finished resu
 timeline (`resolve_place.py`): one change at a time, each read back, grades copied with `CopyGrades`, transforms
 composed, and an undo that removes only what it created (it refuses if the duplicate was renamed or adopted, since
 another timeline may then be playing its media). `eval/timeline_diff.py` then compares renders of the two
-timelines cut by cut. `CopyGrades` can leave a node's LUT or CDL behind (it did on every graded overlay of three
+timelines cut by cut (`--state` takes another placer's log; `--expect-colour <apply list>` names the cuts graded on
+one timeline only, so they aren't flagged). `CopyGrades` can leave a node's LUT or CDL behind (it did on every graded overlay of three
 deliveries), so each overlay's LUTs and CDLs are read back and, where they differ, set from the original's `GetLUT`
 (`NodeGraph.SetLUT`) and `GetCDL` (`SetCDL`); the run stops only if one still differs, and logs which overlays needed it.
 
