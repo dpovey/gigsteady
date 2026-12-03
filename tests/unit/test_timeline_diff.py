@@ -146,3 +146,17 @@ def test_expected_colour_takes_graded_unheld_items_whole(tmp_path):
     r = td.expected_colour([lut, cdl])
     assert r == [(100, 200), (440, 500)]
     assert td.graded(150, 160, r) and td.graded(495, 520, r) and not td.graded(200, 300, r)
+
+
+def test_graded_content_passes_a_regrade_and_flags_a_slip_and_other_content():
+    rng = np.random.default_rng(3)
+    base = [np.clip(rng.normal(120, 40, (270, 480, 3)), 0, 255).astype(np.uint8) for _ in range(40)]
+    graded = [np.clip(f.astype(np.float32) * 0.8 + 20, 0, 255).astype(np.uint8) for f in base]   # a grade
+    offs, c0 = td.graded_content(zip(base, graded), 40)
+    assert td.timing_verdict(offs) is None and c0 > 0.9
+    slipped = graded[1:] + graded[-1:]                     # the graded render runs one frame early
+    offs, _ = td.graded_content(zip(base, slipped), 40)
+    assert td.timing_verdict(offs) == 1
+    other = [np.clip(rng.normal(120, 40, (270, 480, 3)), 0, 255).astype(np.uint8) for _ in range(40)]
+    _, c0 = td.graded_content(zip(base, other), 40)
+    assert c0 < td.CONTENT_MIN
