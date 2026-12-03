@@ -45,10 +45,12 @@ def connect(injected=None):
 
 
 def _library(pm) -> dict:
-    """Current project library. Resolve 21.2.1 deprecates GetCurrentDatabase for GetCurrentProjectLibrary."""
-    if hasattr(pm, "GetCurrentProjectLibrary"):
-        return pm.GetCurrentProjectLibrary()
-    return pm.GetCurrentDatabase()
+    """Current project library. Resolve 21.2.1 deprecates GetCurrentDatabase for GetCurrentProjectLibrary.
+
+    hasattr() is always True on Resolve's script objects (an unknown name comes back as None), so test callable.
+    """
+    f = getattr(pm, "GetCurrentProjectLibrary", None)
+    return f() if callable(f) else pm.GetCurrentDatabase()
 
 
 def state(resolve) -> dict:
