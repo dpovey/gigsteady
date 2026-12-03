@@ -70,8 +70,8 @@ try:
     pl.run(manifest)
     print("PLACE DONE", pl.summary())
     for x in pl.state["placed"]:
-        if x["cdl_how"] != "CopyGrades":
-            print(f"  {x['name']}: CDL by {x['cdl_how']}")
+        if (x.get("lut_how"), x["cdl_how"]) != ("CopyGrades", "CopyGrades"):
+            print(f"  {x['name']}: LUT by {x.get('lut_how')}, CDL by {x['cdl_how']}")
 except Exception as e:
     traceback.print_exc()
     print("PLACE STOPPED:", e, f"({pl.summary()} before the stop; state in {pl.state_p})", flush=True)
