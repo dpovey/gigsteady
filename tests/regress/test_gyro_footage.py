@@ -1,4 +1,4 @@
-"""Gyro on the Brisbane FX3 (C5691): ranged dump = prototype full dump; T1/T3 fused paths = prototype."""
+"""Gyro on the roaming FX3 test clip (C5691): ranged dump = prototype full dump; T1/T3 fused paths = prototype."""
 import csv
 from pathlib import Path
 
