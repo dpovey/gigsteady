@@ -63,18 +63,22 @@ def _fresh():
     return [{"lut": "", "cdl": dict(IDENTITY)}]          # a new timeline item: one corrector node
 
 
-def test_cdl_only_original_sets_the_cdl_without_copygrades():
-    """Immigrant Song: CopyGrades dropped the CDL on 9 of 9 graded overlays; a CDL-only grade never needs it."""
+def test_a_cdl_only_original_still_goes_through_copygrades_then_setcdl():
+    """Dean, 2026-12-06: no route skips CopyGrades (Primaries hold more than the CDL), and the CDL is always set:
+    CopyGrades dropped it on 9 of 9 graded overlays on Immigrant Song."""
     w = World(copy_cdl=False)
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries"]}], _fresh())
-    o.CopyGrades = lambda t: pytest.fail("CopyGrades called for a CDL-only grade")
-    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("no CopyGrades (CDL-only grade)", "SetCDL")
+    calls = []
+    real = o.CopyGrades
+    o.CopyGrades = lambda t: calls.append(t) or real(t)
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "SetCDL")
+    assert len(calls) == 1
     assert [c["NodeIndex"] for c in w.setcdl_calls] == ["1"] and w.setcdl_calls[0]["Saturation"] == "1.05"
     assert n.GetCDL(1)["Slope"] == GRADED["Slope"]
 
 
-def test_cdl_only_read_back_that_differs_stops():
+def test_setcdl_returning_false_stops():
     w = World(setcdl_works=False)
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED)}], _fresh())
@@ -87,7 +91,7 @@ def test_cdl_only_read_back_that_differs_stops():
     [{"lut": "", "cdl": dict(GRADED)}, {"lut": "", "cdl": None}],                     # a second node
     [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries", "Qualifier"]}],          # another tool
 ])
-def test_anything_more_than_a_cdl_uses_copygrades_then_sets_the_cdl(orig_nodes):
+def test_every_grade_uses_copygrades_then_sets_the_cdl(orig_nodes):
     w = World(copy_cdl=False)
     tl = w.timeline("T")
     o, n = _pair(w, tl, orig_nodes)
@@ -107,7 +111,7 @@ def test_cdl_is_set_even_when_copygrades_carried_it():
     assert n.GetCDL(2) is None
 
 
-def test_overlay_with_extra_nodes_takes_the_copygrades_route():
+def test_overlay_with_extra_nodes_takes_the_original_structure():
     w = World(copy_cdl=False)
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED)}], _fresh() + _fresh())
@@ -168,9 +172,9 @@ def test_track_mode_places_records_and_diffs(tmp_path):
     v2 = tl.GetItemListInTrack("video", 2)
     assert [(i.GetStart(), i.GetEnd(), i.GetLeftOffset()) for i in v2] == [(1000, 1100, 25), (2000, 2100, 25), (3000, 3100, 0)]
     assert st["created"]["items"] == [v2[0].GetUniqueId(), v2[1].GetUniqueId()]
-    # CDLs: both originals have more than a CDL (two nodes; a LUT), so CopyGrades, then SetCDL from GetCDL
+    # CDLs: every grade goes through CopyGrades, then SetCDL from GetCDL
     assert [p["cdl_how"] for p in st["placed"]] == ["SetCDL", "SetCDL"]
-    assert st["cdl_set"] == 2 and st["copygrades"] == 2 and "cdl_set=2 copygrades=2" in tp.summary()
+    assert st["cdl_set"] == 2 and "cdl_set=2" in tp.summary()
     assert v2[1].GetCDL(2)["Saturation"] == 0.9 and v2[0].GetCDL(2) is None
     assert v2[0].GetColorGroup().GetName() == "CAM A"
     # crop match on V1 took the overlay's crop, and the diff called it expected
@@ -396,18 +400,29 @@ def test_track_mode_fails_when_one_of_its_own_items_moved(tmp_path, monkeypatch)
         place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId(), log=lambda *a: None).run(rows)
 
 
-@pytest.mark.parametrize("node, drop_tools_api", [
-    ({"lut": "", "cdl": dict(GRADED), "tools": None}, False),                       # tools unreadable (None)
-    ({"lut": "", "cdl": dict(GRADED)}, True),                                       # no GetToolsInNode at all
-    ({"lut": "", "cdl": dict(GRADED), "tools": ["Primaries"], "enabled": False}, False),   # node 1 bypassed
-])
-def test_doubtful_cdl_only_grades_go_through_copygrades(node, drop_tools_api, monkeypatch):
-    """Stricter than bottb's cdl_only only in the safe direction: when in doubt, CopyGrades carries the rest."""
-    from fake_resolve import NodeGraph
-    if drop_tools_api:
-        monkeypatch.delattr(NodeGraph, "GetToolsInNode")
-    w = World(copy_cdl=False)
+
+def test_copygrades_that_reports_failure_stops():
+    w = World(copygrades_returns=False)
     tl = w.timeline("T")
-    o, n = _pair(w, tl, [node], _fresh())
-    assert not place.cdl_only(o)
-    assert place.copy_grade(o, n, "s", log=lambda *a: None)[0] == "CopyGrades"
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries"]}], _fresh())
+    with pytest.raises(Mismatch, match="CopyGrades returned False"):
+        place.copy_grade(o, n, "s", log=lambda *a: None)
+
+
+def test_copygrades_that_leaves_the_primaries_behind_stops():
+    """Why CopyGrades runs on a CDL-only grade at all: the Primaries' contrast and temperature. Nothing else reads
+    them back, so the node tools are compared."""
+    w = World(copy_tools=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries"]}], _fresh())
+    with pytest.raises(Mismatch, match="node tools different on nodes \\[1\\]"):
+        place.copy_grade(o, n, "s", log=lambda *a: None)
+
+
+def test_state_drops_counts_an_earlier_placer_wrote(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path, copy_cdl=False)
+    tp = place.TrackPlacer(w, job, "gigsteady", tl.GetUniqueId(), log=lambda *a: None)
+    tp.state.update(copygrades=2, cdl_fallbacks=1)        # as a state file from the earlier placer would carry
+    tp.save()
+    saved = json.loads(tp.state_p.read_text())
+    assert "copygrades" not in saved and "cdl_fallbacks" not in saved

@@ -38,7 +38,10 @@ def test_sway_and_pan_land_in_their_own_bands_and_zoom_scales():
 def test_rule_call():
     assert S.rule_call({"jitter_rms": 3.0, "sway_rms": 10})[0] == "stabilise"
     assert S.rule_call({"jitter_rms": 2.99, "sway_rms": 99.9})[0] == "leave"
-    call, why = S.rule_call({"jitter_rms": 1, "sway_rms": 108.98})
+    # no wobble line (Dean, 2026-12-06): Immigrant Song's 21774 at 109 px sway was left alone
+    call, why = S.rule_call({"jitter_rms": 0.96, "sway_rms": 108.98})
+    assert call == "leave" and "sway" not in why
+    call, why = S.rule_call({"jitter_rms": 1, "sway_rms": 108.98}, sway_min=100.0)     # a line tried by hand
     assert call == "stabilise" and "sway 109.0 >= 100.0" in why
 
 
@@ -73,14 +76,18 @@ def test_immigrant_song_labels_are_recorded_beside_the_numbers():
     assert all({"jitter_rms", "sway_rms", "zoom"} <= set(r) for r in song["rows"])
 
 
-def test_summary_shows_where_the_rule_and_the_calls_disagree():
-    """On Immigrant Song, jitter alone separates the calls (1.97 left, 3.55 stabilised); the sway line would have
-    stabilised 21774, which Dean left alone."""
-    s = S.summary(S.load_db(S.DB))
-    assert s["labelled"] >= 15
-    assert [d["name"].split(": ")[-1] for d in s["disagree"]] == ["A_rec21774"]
-    g = S.summary(S.load_db(S.DB), sway_min=1e9)
+def test_summary_the_rule_agrees_with_every_call():
+    """On Immigrant Song, jitter alone separates the calls (1.97 left, 3.55 stabilised). A 100 px wobble line, tried
+    by hand, disagrees on 21774, which Dean left alone: why the ruling dropped it."""
+    g = S.summary(S.load_db(S.DB))
+    assert g["labelled"] >= 15 and g["rule"]["sway_min"] is None
     assert g["disagree"] == [] and g["gap"]["jitter_rms"]["separates"]
+    s = S.summary(S.load_db(S.DB), sway_min=100.0)
+    assert [d["name"].split(": ")[-1] for d in s["disagree"]] == ["A_rec21774"]
+    db = S.load_db(S.DB)
+    assert db["rule"]["sway_min"] is None and "2026-12-06" in db["rule"]["ruling"]
+    # the ruling recorded with the labels and the code's defaults must agree
+    assert (db["rule"]["jitter_min"], db["rule"]["sway_min"]) == (S.JITTER_MIN, S.SWAY_MIN)
     assert g["gap"]["jitter_rms"]["leave_max"] == 1.97 and g["gap"]["jitter_rms"]["stabilise_min"] == 3.55
 
 

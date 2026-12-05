@@ -1,7 +1,8 @@
 """A small in-memory stand-in for the parts of the DaVinci Resolve scripting API that gigsteady.resolve.place calls.
 
 Behaviour knobs model what Resolve was seen to do: `copy_cdl=False` makes CopyGrades leave the CDL behind,
-`setcdl_works=False` makes SetCDL a no-op, `with_cdl_api=False` removes GetCDL/SetCDL (older Resolve), `copy_lut=False` makes CopyGrades leave
+`setcdl_works=False` makes SetCDL a no-op, `copy_tools=False` makes
+CopyGrades leave node tools behind, `copygrades_returns=False` makes it report failure, `with_cdl_api=False` removes GetCDL/SetCDL (older Resolve), `copy_lut=False` makes CopyGrades leave
 the LUTs behind, `setlut_works=False` makes NodeGraph.SetLUT a no-op. Item and
 timeline ids are counters, so tests can assert exactly which items a step touched.
 
@@ -161,8 +162,10 @@ class TimelineItem:
             return True
         for t in targets:
             t.nodes = [{"lut": n["lut"] if self.w.copy_lut else "", "cdl": dict(n["cdl"]) if (self.w.copy_cdl and n["cdl"]) else
-                        (dict(IDENTITY) if n["cdl"] else n["cdl"])} for n in self.nodes]
-        return True
+                        (dict(IDENTITY) if n["cdl"] else n["cdl"]),
+                        **({"tools": list(n["tools"])} if self.w.copy_tools and "tools" in n else {}),
+                        **({"enabled": n["enabled"]} if "enabled" in n else {})} for n in self.nodes]
+        return self.w.copygrades_returns
 
     def _get_cdl(self, i):
         c = self.nodes[i - 1]["cdl"]
@@ -424,11 +427,13 @@ class World:
     EXPORT_DRT = "drt"
 
     def __init__(self, copy_cdl=True, setcdl_works=True, with_cdl_api=True, copy_lut=True, setlut_works=True,
-                 multicam_copies_nothing=False, grab_fails=0, drx_works=True, unsettled=0):
+                 multicam_copies_nothing=False, grab_fails=0, drx_works=True, unsettled=0, copy_tools=True,
+                 copygrades_returns=True):
         self.copy_cdl, self.setcdl_works, self.with_cdl_api = copy_cdl, setcdl_works, with_cdl_api
         self.copy_lut, self.setlut_works = copy_lut, setlut_works
         self.multicam_copies_nothing, self.grab_fails, self.drx_works = multicam_copies_nothing, grab_fails, drx_works
         self.unsettled = unsettled
+        self.copy_tools, self.copygrades_returns = copy_tools, copygrades_returns
         self.setcdl_calls, self.setlut_calls, self.imports = [], [], []
         self.drx_applied, self.grabs, self.appended, self.deleted_stills = [], [], [], 0
         self.page = "edit"

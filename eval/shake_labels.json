@@ -263,5 +263,10 @@
     }
    ]
   }
- ]
+ ],
+ "rule": {
+  "jitter_min": 3.0,
+  "sway_min": null,
+  "ruling": "Dean, 2026-12-06: stabilise on jitter_rms >= 3 px only; no wobble line. From Immigrant Song: 21774 (sway 109 px, jitter 0.96 px) was left alone, and jitter alone separates his 15 calls (1.97 px left, 3.55 px stabilised)."
+ }
 }

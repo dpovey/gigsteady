@@ -58,10 +58,11 @@ composed, and an undo that removes only what it created (it refuses if the dupli
 another timeline may then be playing its media). `eval/timeline_diff.py` then compares renders of the two
 timelines cut by cut (`--state` takes another placer's log; `--expect-colour <apply list>` names the cuts graded on
 one timeline only, so they aren't flagged). `CopyGrades` left the CDL behind on every graded overlay of three
-releases in a row, so the CDL is always set with `SetCDL` from the original's `GetCDL` and read back. A CDL-only
-original (one node, no LUT, primaries only) gets no `CopyGrades` at all; anything else gets `CopyGrades` for its node
-structure and LUTs (a LUT left behind is set from `GetLUT` with `NodeGraph.SetLUT`), then the CDLs. The run stops if a
-read-back differs. bottb's `place_main.py` (placing on the main timeline's overlay track) follows the same rule.
+releases in a row. So every overlay gets `CopyGrades` for its node structure, LUTs and the primaries a CDL doesn't
+hold (a LUT left behind is set from `GetLUT` with `NodeGraph.SetLUT`), then `SetCDL` from the original's `GetCDL` on
+every node that has one, whatever `CopyGrades` did. The run stops if `CopyGrades` returns False or a read-back (node
+count, LUTs, node tools, CDLs) differs. bottb's promoted `doc/production/scripts/resolve/place_main.py`, which places
+on the main timeline's overlay track, is being changed to the same rule; older copies in song folders aren't.
 
 Two kinds of original need more than `CopyGrades`, which carried nothing from multicam items on Resolve 21.2.1. A
 multicam original whose later nodes are all disabled shows node 1, so node 1's LUT and CDL are set and compared. One
@@ -118,11 +119,11 @@ not, jumped 10%. Three rules in `src/gigsteady/edits.py` and `gigsteady eval bou
 
 Which cuts to stabilise: `gigsteady eval shake <shots.json> --labels <shots.selection.json>` measures each cut's
 shake on the camera source before any render (the buzz, `jitter_rms`, and the handheld wobble, `sway_rms`, in px at
-4K) and reports the rule (buzz of 3 px or more, or wobble of 100 px or more) against the editor's calls. `--record
-<song>` adds the song's numbers and calls to `eval/shake_labels.json`, so the lines rest on labels from several
+4K) and reports the rule (stabilise on a buzz of 3 px or more; Dean, 6 Dec 2026) against the editor's calls. `--record
+<song>` adds the song's numbers and calls to `eval/shake_labels.json`, so the line rests on labels from several
 songs;
 `--summary` pools them. Immigrant Song's 15 CAM A cuts are there: the buzz line separates Dean's 11 stabilise and 4
-leave calls (1.97 px left, 3.55 px stabilised); the wobble line would also have stabilised 21774, which he left.
+leave calls (1.97 px left, 3.55 px stabilised). Wobble is recorded but doesn't decide: he left 21774 alone at 109 px.
 
 An OpenFX plugin front end is being explored: [docs/OFX-EXPLORATION.md](docs/OFX-EXPLORATION.md).
 

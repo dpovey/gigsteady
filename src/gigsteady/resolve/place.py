@@ -10,8 +10,8 @@
   written to the job; any change outside the target track, other than the crop matches' V1 zooms, stops the run.
 
 Both modes run the same per-shot steps (Placement.place_shot, Placement.crop_match): append with an exclusive
-endFrame, colour group, the grade (copy_grade: SetCDL from the original's GetCDL, CopyGrades only for LUT and node
-state, every node read back), the composed
+endFrame, colour group, the grade (copy_grade: CopyGrades, then SetCDL from the original's GetCDL on every node,
+every node read back), the composed
 transform, then the crop matches. Each step is one change, read back before the next; the first mismatch stops the
 run (raise Mismatch). Everything created is recorded in the job's state file as it is made.
 
@@ -162,69 +162,65 @@ def lut_diff(og, ng, n: int) -> list[int]:
     return [i for i in range(1, n + 1) if (og.GetLUT(i) or "") != (ng.GetLUT(i) or "")]
 
 
-def cdl_only(orig) -> bool:
-    """One enabled node, no LUT, and node 1's tools all primaries: the original's CDL is its whole grade. bottb's
-    place_main.py cdl_only, but stricter in two ways that only send more grades through CopyGrades: tools that can't
-    be read (no GetToolsInNode, or None) don't count as primaries, and a disabled node 1 isn't CDL-only (SetCDL would
-    turn a bypassed grade on)."""
-    g = orig.GetNodeGraph()
-    if not g or g.GetNumNodes() != 1 or g.GetLUT(1):
-        return False
-    if callable(getattr(g, "GetNodeEnabled", None)) and not g.GetNodeEnabled(1):
-        return False
-    tools = g.GetToolsInNode(1) if callable(getattr(g, "GetToolsInNode", None)) else None
-    return tools is not None and all(str(t).startswith("Primar") for t in tools)
+def tools_diff(og, ng, n: int) -> list[int]:
+    """Nodes 1..n whose tool lists differ, where both graphs can say (NodeGraph.GetToolsInNode, Resolve 21.2+)."""
+    a, b = getattr(og, "GetToolsInNode", None), getattr(ng, "GetToolsInNode", None)
+    if not (callable(a) and callable(b)):
+        return []
+    return [i for i in range(1, n + 1) if (a(i) or []) != (b(i) or [])]
 
 
 def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tuple[str, str]:
-    """The original's grade onto the overlay, then every node's CDL read back. GetCDL -> SetCDL is the primary path
-    for the CDL: CopyGrades dropped the CDL on 9 of 9 graded overlays on Immigrant Song, after 6 of 6 on Drops of
-    Jupiter and Dumb Things, so the old "CopyGrades, then a fallback" logged a failure on every graded overlay.
+    """The original's grade onto the overlay: CopyGrades for the node structure, LUTs and everything a CDL doesn't
+    hold, then SetCDL from the original's GetCDL on every node that has one, whatever CopyGrades did, then every
+    compared node's CDL read back. CopyGrades dropped the CDL on 9 of 9 graded overlays on Immigrant Song, after
+    6 of 6 on Drops of Jupiter and Dumb Things, so the CDL is always set rather than repaired after a failure.
+    There is no CDL-only route that skips CopyGrades (Dean, 2026-12-06): a node's Primaries hold more than its CDL
+    (contrast, temperature, ...), which only CopyGrades carries. Same rule and order as bottb's place_main.py grade().
 
-    - **CDL-only original** (`cdl_only`) and an overlay with at most one node: no CopyGrades; node 1's CDL is set from
-      the original's GetCDL.
-    - **Anything else** (more nodes, a LUT, other tools; or ``only_node1``): CopyGrades for the node structure and
-      LUTs, node count and LUTs read back (a LUT that didn't come over is set from the original's GetLUT and read
-      back), then SetCDL on every node whose original has a CDL, whatever CopyGrades did.
-
-    Read-back: every compared node's CDL equals the original's, or the run stops (Mismatch). Returns (lut_how,
-    cdl_how): lut_how "no CopyGrades (CDL-only grade)", "CopyGrades" or "SetLUT fallback"; cdl_how "SetCDL" (set and
-    read back), "none" (the original has no CDL; read-back only) or "unchecked (no GetCDL)". Keep in step with bottb's
-    place_main.py grade() (same rule, same order).
+    CopyGrades returning False stops the run, except on the node1 route. Node count, LUTs and (where readable) each
+    node's tools are read back after CopyGrades; a LUT that didn't come over is set from the original's GetLUT
+    (NodeGraph.SetLUT) and read back. The run stops (Mismatch) on any read-back that still differs. Returns (lut_how,
+    cdl_how): lut_how "CopyGrades" or "SetLUT fallback"; cdl_how "SetCDL" (set and read back), "none" (the original
+    has no CDL; read-back only) or "unchecked (no GetCDL)".
 
     ``only_node1``: the original's later nodes are all disabled, so only node 1 shows; the node count isn't compared
     and only node 1's LUT and CDL are (grade_route "node1").
     """
     has_cdl_api = callable(getattr(orig, "GetCDL", None))
-    ng0 = new.GetNodeGraph()
-    if (not only_node1 and has_cdl_api and callable(getattr(new, "SetCDL", None)) and cdl_only(orig)
-            and (ng0.GetNumNodes() if ng0 else 0) <= 1):
-        n, lut_how = 1, "no CopyGrades (CDL-only grade)"
+    ok = orig.CopyGrades([new])
+    og, ng = orig.GetNodeGraph(), new.GetNodeGraph()
+    if ok is False:
+        # the node1 route already expects CopyGrades from a multicam original to carry nothing, and sets node 1 itself
+        check(only_node1, f"{name}: CopyGrades returned False")
+        log(f"{name}: CopyGrades returned False (multicam original); node 1 is set and read back below")
+    if only_node1:
+        n = 1
+        check(ng.GetNumNodes() >= 1, f"{name}: the overlay has no node to set")
+        if callable(getattr(ng, "GetNodeEnabled", None)):     # later nodes, if CopyGrades brought any, must be off
+            on = [i for i in range(2, ng.GetNumNodes() + 1) if ng.GetNodeEnabled(i)]
+            check(not on, f"{name}: the original shows node 1 only, the overlay has nodes {on} enabled")
     else:
-        orig.CopyGrades([new])
-        og, ng = orig.GetNodeGraph(), new.GetNodeGraph()
-        if only_node1:
-            n = 1
-            check(ng.GetNumNodes() >= 1, f"{name}: the overlay has no node to set")
-            if callable(getattr(ng, "GetNodeEnabled", None)):     # later nodes, if CopyGrades brought any, must be off
-                on = [i for i in range(2, ng.GetNumNodes() + 1) if ng.GetNodeEnabled(i)]
-                check(not on, f"{name}: the original shows node 1 only, the overlay has nodes {on} enabled")
-        else:
-            n = og.GetNumNodes()
-            check(n == ng.GetNumNodes(), f"{name}: grade read-back: {ng.GetNumNodes()} nodes, the original has {n}")
-        lut_how = "CopyGrades"
-        bad = lut_diff(og, ng, n)
-        if bad:
-            check(callable(getattr(ng, "SetLUT", None)),
-                  f"{name}: CopyGrades left the LUT different on nodes {bad} and this Resolve has no NodeGraph.SetLUT")
-            log(f"{name}: CopyGrades didn't carry the LUT on nodes {bad}; setting it from the original")
-            for i in bad:
-                ng.SetLUT(i, og.GetLUT(i) or "")
-            ng = new.GetNodeGraph()
-            still = lut_diff(og, ng, n)
-            check(not still, f"{name}: LUT read-back after the SetLUT fallback differs on nodes {still}: "
-                             f"{[og.GetLUT(i) for i in still]} vs {[ng.GetLUT(i) for i in still]}")
-            lut_how = "SetLUT fallback"
+        n = og.GetNumNodes()
+        check(n == ng.GetNumNodes(), f"{name}: grade read-back: {ng.GetNumNodes()} nodes, the original has {n}")
+    lut_how = "CopyGrades"
+    bad = lut_diff(og, ng, n)
+    if bad:
+        check(callable(getattr(ng, "SetLUT", None)),
+              f"{name}: CopyGrades left the LUT different on nodes {bad} and this Resolve has no NodeGraph.SetLUT")
+        log(f"{name}: CopyGrades didn't carry the LUT on nodes {bad}; setting it from the original")
+        for i in bad:
+            ng.SetLUT(i, og.GetLUT(i) or "")
+        ng = new.GetNodeGraph()
+        still = lut_diff(og, ng, n)
+        check(not still, f"{name}: LUT read-back after the SetLUT fallback differs on nodes {still}: "
+                         f"{[og.GetLUT(i) for i in still]} vs {[ng.GetLUT(i) for i in still]}")
+        lut_how = "SetLUT fallback"
+    if not only_node1:
+        # what CopyGrades is there for: the tools a CDL doesn't hold (Primaries' contrast, temperature, ...)
+        bad = tools_diff(og, ng, n)
+        check(not bad, f"{name}: CopyGrades left the node tools different on nodes {bad}: "
+                       f"{[og.GetToolsInNode(i) for i in bad]} vs {[ng.GetToolsInNode(i) for i in bad]}")
     if not has_cdl_api:
         return lut_how, "unchecked (no GetCDL)"
     cdls = {i: orig.GetCDL(i) for i in range(1, n + 1)}
@@ -360,6 +356,8 @@ class Placement:
                       "crop_matched": [], "started": dt.datetime.now().isoformat()}
 
     def save(self) -> None:
+        for k in ("copygrades", "cdl_fallbacks"):      # counts an earlier placer wrote, no longer kept up to date
+            self.state.pop(k, None)
         self.state_p.write_text(json.dumps(self.state, indent=1))
 
     def guard(self) -> None:
@@ -461,7 +459,6 @@ class Placement:
                "cdl": it.GetCDL(1) if callable(getattr(it, "GetCDL", None)) and ng.GetNumNodes() else None}
         self.state["placed"].append(rec)
         self.state["cdl_set"] = sum(x["cdl_how"] == "SetCDL" for x in self.state["placed"])
-        self.state["copygrades"] = sum(x.get("lut_how") in ("CopyGrades", "SetLUT fallback") for x in self.state["placed"])
         self.state["lut_fallbacks"] = sum(x.get("lut_how") == "SetLUT fallback" for x in self.state["placed"])
         self.save()
         self.log(m["name"], "placed", tr, f"LUT by {lut_how}, CDL by {cdl_how}")
@@ -505,7 +502,7 @@ class Placement:
 
     def summary(self) -> str:
         return (f"placed={len(self.state['placed'])} skipped={len(self.state['skipped'])} "
-                f"cdl_set={self.state.get('cdl_set', 0)} copygrades={self.state.get('copygrades', 0)} "
+                f"cdl_set={self.state.get('cdl_set', 0)} "
                 f"lut_fallback={self.state.get('lut_fallbacks', 0)}")
 
 
