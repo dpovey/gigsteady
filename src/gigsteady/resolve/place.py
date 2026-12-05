@@ -27,6 +27,7 @@ import json
 from pathlib import Path
 
 from ..edits import matched_zoom, overlay_zoom
+from .names import shows_angle
 
 TRANSFORM_KEYS = ("ZoomX", "ZoomY", "RotationAngle", "Pan", "Tilt")
 
@@ -245,7 +246,7 @@ class Placement:
         """One overlay: append on `track` of the current timeline tl, colour group, grade (copy_grade), transform.
         Returns its placed record (also appended to the state), or None when skipped for Dynamic Zoom."""
         orig = v1.get((m["record_start"], m["record_end"]))
-        check(orig is not None and orig.GetName().endswith(m["angle"]), f"{m['name']}: original not found on V1")
+        check(orig is not None and shows_angle(orig.GetName(), m["angle"]), f"{m['name']}: original not found on V1")
         props = orig.GetProperty() or {}
         # a merged through-edit assumed no part had Dynamic Zoom; one that has it now would leave a crop jump
         check(not (m.get("part_of") and props.get("DynamicZoomEnabled")),
@@ -318,7 +319,7 @@ class Placement:
                 rec["result"] = "editor: Dynamic Zoom item, match its crop by hand"
             else:
                 it = v1.get((c["record_start"], c["record_end"]))
-                check(it is not None and it.GetName().endswith(c["angle"]), f"crop match {c['record_start']}: item not found")
+                check(it is not None and shows_angle(it.GetName(), c["angle"]), f"crop match {c['record_start']}: item not found")
                 check(not it.GetProperty("DynamicZoomEnabled"), f"crop match {c['record_start']}: has Dynamic Zoom")
                 was = {k: it.GetProperty(k) or 1.0 for k in ("ZoomX", "ZoomY")}
                 want = matched_zoom(was["ZoomX"], ov["editor_zoom"] or 1.0, ov["transform"]["ZoomX"],
