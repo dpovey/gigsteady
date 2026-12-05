@@ -70,7 +70,7 @@ try:
     pl.run(manifest)
     print("PLACE DONE", pl.summary())
     for x in pl.state["placed"]:
-        if (x.get("lut_how"), x["cdl_how"]) != ("CopyGrades", "CopyGrades"):
+        if x.get("lut_how") not in ("CopyGrades", "no CopyGrades (CDL-only grade)") or x["cdl_how"] not in ("SetCDL", "none"):
             print(f"  {x['name']}: LUT by {x.get('lut_how')}, CDL by {x['cdl_how']}")
 except Exception as e:
     traceback.print_exc()

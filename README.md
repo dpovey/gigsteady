@@ -53,13 +53,15 @@ Local). They read the timeline (`resolve_items.py`, `resolve_export_fcpxml.py`),
 shots through an FCPXML export (`shots_from_fcpxml.py`; after the editor has changed the cut, `gigsteady shots
 <cut_list.json> <any export.fcpxml> shots.json --rip-dir <renders>` takes the cut from a live cut list, checks each
 angle's multicam offset against the export, and takes Render in Place items from their files), and place finished results on a *duplicate* of the
-timeline (`resolve_place.py`): one change at a time, each read back, grades copied with `CopyGrades`, transforms
+timeline (`resolve_place.py`): one change at a time, each read back, grades set from the original, transforms
 composed, and an undo that removes only what it created (it refuses if the duplicate was renamed or adopted, since
 another timeline may then be playing its media). `eval/timeline_diff.py` then compares renders of the two
 timelines cut by cut (`--state` takes another placer's log; `--expect-colour <apply list>` names the cuts graded on
-one timeline only, so they aren't flagged). `CopyGrades` can leave a node's LUT or CDL behind (it did on every graded overlay of three
-deliveries), so each overlay's LUTs and CDLs are read back and, where they differ, set from the original's `GetLUT`
-(`NodeGraph.SetLUT`) and `GetCDL` (`SetCDL`); the run stops only if one still differs, and logs which overlays needed it.
+one timeline only, so they aren't flagged). `CopyGrades` left the CDL behind on every graded overlay of three
+releases in a row, so the CDL is always set with `SetCDL` from the original's `GetCDL` and read back. A CDL-only
+original (one node, no LUT, primaries only) gets no `CopyGrades` at all; anything else gets `CopyGrades` for its node
+structure and LUTs (a LUT left behind is set from `GetLUT` with `NodeGraph.SetLUT`), then the CDLs. The run stops if a
+read-back differs. bottb's `place_main.py` (placing on the main timeline's overlay track) follows the same rule.
 
 Two kinds of original need more than `CopyGrades`, which carried nothing from multicam items on Resolve 21.2.1. A
 multicam original whose later nodes are all disabled shows node 1, so node 1's LUT and CDL are set and compared. One
@@ -107,6 +109,20 @@ not, jumped 10%. Three rules in `src/gigsteady/edits.py` and `gigsteady eval bou
   border has a black edge: picture that is black and unchanged in every sampled frame, along at least a tenth of the
   side. Dark crowd silhouettes carry grain from frame to frame and pass. It writes `overlays.json` and a frame sheet
   (first, middle and last frame of each overlay, failing sides in red) to `<job>/report`.
+- **Check the grade.** `gigsteady eval overlays <job> --state <place state> --grade-render <render> --record-in N
+  [--apply-list <gigstills apply list>]` compares each overlay in a render with the overlay track on (look off) against
+  its output frame under its CDL, warped as placed. It fails an overlay that misses that prediction by more than 0.01
+  mean absolute difference, and one that sits closer to the ungraded overlay than to the graded one (a dropped CDL).
+  A grade read back from the API says what the node holds, not what renders. Check the weakest locks first
+  (`--only A_rec23875 A_rec24528` on Immigrant Song).
+
+Which cuts to stabilise: `gigsteady eval shake <shots.json> --labels <shots.selection.json>` measures each cut's
+shake on the camera source before any render (the buzz, `jitter_rms`, and the handheld wobble, `sway_rms`, in px at
+4K) and reports the rule (buzz of 3 px or more, or wobble of 100 px or more) against the editor's calls. `--record
+<song>` adds the song's numbers and calls to `eval/shake_labels.json`, so the lines rest on labels from several
+songs;
+`--summary` pools them. Immigrant Song's 15 CAM A cuts are there: the buzz line separates Dean's 11 stabilise and 4
+leave calls (1.97 px left, 3.55 px stabilised); the wobble line would also have stabilised 21774, which he left.
 
 An OpenFX plugin front end is being explored: [docs/OFX-EXPLORATION.md](docs/OFX-EXPLORATION.md).
 

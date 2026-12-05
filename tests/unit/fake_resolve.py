@@ -372,7 +372,7 @@ class MediaPool:
         for d in infos:
             n = d["endFrame"] - d["startFrame"]           # endFrame exclusive
             self.w.appended.append(d["mediaPoolItem"])
-            nodes = ([{"lut": "", "cdl": dict(IDENTITY)}] if self.w.multicam_copies_nothing else [])
+            nodes = [{"lut": "", "cdl": dict(IDENTITY)}]     # a new item has one corrector node, as in Resolve
             it = TimelineItem(self.w, d["recordFrame"], d["recordFrame"] + n, d["mediaPoolItem"].path.rsplit("/", 1)[-1],
                               left=d["startFrame"], nodes=nodes, cdl_api=self.w.with_cdl_api)
             tl.tracks["video"][d["trackIndex"] - 1]["items"].append(it)
