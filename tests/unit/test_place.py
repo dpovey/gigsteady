@@ -415,7 +415,7 @@ def test_copygrades_that_leaves_the_primaries_behind_stops():
     w = World(copy_tools=False)
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries"]}], _fresh())
-    with pytest.raises(Mismatch, match="node tools different on nodes \\[1\\]"):
+    with pytest.raises(Mismatch, match="node tools differ from the original's on nodes \\[1\\]"):
         place.copy_grade(o, n, "s", log=lambda *a: None)
 
 
@@ -426,3 +426,105 @@ def test_state_drops_counts_an_earlier_placer_wrote(tmp_path):
     tp.save()
     saved = json.loads(tp.state_p.read_text())
     assert "copygrades" not in saved and "cdl_fallbacks" not in saved
+
+
+def _cdl_tool_copy(o):
+    """Resolve as the bottb thread saw it: a CDL CopyGrades dropped is also missing from GetToolsInNode, and comes
+    back when SetCDL sets it."""
+    real_copy = o.CopyGrades
+
+    def copy(targets):
+        real_copy(targets)
+        for t in targets:
+            for nd in t.nodes:
+                nd["tools"] = [x for x in nd.get("tools", []) if x != "Primaries"]
+            real_set = t.SetCDL
+
+            def set_cdl(a, t=t, real_set=real_set):
+                r = real_set(a)
+                nd = t.nodes[int(a["NodeIndex"]) - 1]
+                nd["tools"] = nd.get("tools", []) + ["Primaries"]
+                return r
+            t.SetCDL = set_cdl
+        return True
+    o.CopyGrades = copy
+
+
+def test_tools_are_compared_after_setcdl():
+    w = World(copy_cdl=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries", "Curves"]}], _fresh())
+    _cdl_tool_copy(o)
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "SetCDL")
+    assert sorted(n.GetNodeGraph().GetToolsInNode(1)) == ["Curves", "Primaries"]
+
+
+def test_tools_order_is_not_compared():
+    w = World()
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries", "Curves"]}], _fresh())
+    real = o.CopyGrades
+
+    def copy_reversed(targets):
+        real(targets)
+        for t in targets:
+            t.nodes[0]["tools"] = list(reversed(t.nodes[0]["tools"]))
+        return True
+    o.CopyGrades = copy_reversed
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "SetCDL")
+    assert n.GetNodeGraph().GetToolsInNode(1) == ["Curves", "Primaries"]
+
+
+@pytest.mark.parametrize("ret", [None, True])
+def test_setcdl_is_accepted_unless_it_returns_false(ret):
+    """Some builds return None from SetCDL; only False stops (the read-back is the real check)."""
+    w = World(copy_cdl=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED)}], _fresh())
+    real = n.SetCDL
+    n.SetCDL = lambda a: (real(a), ret)[1]
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "SetCDL")
+    assert n.GetCDL(1)["Slope"] == GRADED["Slope"]
+
+
+def test_tools_still_differing_after_setcdl_stop():
+    w = World(copy_cdl=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries", "Curves"]}], _fresh())
+    real = o.CopyGrades
+
+    def copy_without_curves(targets):
+        real(targets)
+        for t in targets:
+            t.nodes[0]["tools"] = ["Primaries"]
+        return True
+    o.CopyGrades = copy_without_curves
+    with pytest.raises(Mismatch, match="after CopyGrades and SetCDL"):
+        place.copy_grade(o, n, "s", log=lambda *a: None)
+
+
+def test_tools_are_checked_without_getcdl_too():
+    w = World(with_cdl_api=False, copy_tools=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries", "Curves"]}], _fresh())
+    with pytest.raises(Mismatch, match="nodes \\[1\\] after CopyGrades: "):
+        place.copy_grade(o, n, "s", log=lambda *a: None)
+
+
+def test_node1_route_skips_the_tools_check():
+    w = World(copy_tools=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries"]},
+                         {"lut": "", "cdl": None, "tools": ["Dehaze"], "enabled": False}], _fresh())
+    assert place.copy_grade(o, n, "s", log=lambda *a: None, only_node1=True) == ("CopyGrades", "SetCDL")
+
+
+def test_tool_dicts_compare_their_names():
+    class G:
+        def __init__(self, t):
+            self.t = t
+
+        def GetToolsInNode(self, i):
+            return self.t
+    assert place.tools_diff(G({1: "Primaries", 2: "Curves"}), G({1: "Curves", 2: "Primaries"}), 1) == []
+    assert place.tools_diff(G({1: "Primaries", 2: "Curves"}), G({1: "Primaries", 2: "HDR"}), 1) == [1]

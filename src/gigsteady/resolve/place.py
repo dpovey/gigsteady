@@ -163,11 +163,13 @@ def lut_diff(og, ng, n: int) -> list[int]:
 
 
 def tools_diff(og, ng, n: int) -> list[int]:
-    """Nodes 1..n whose tool lists differ, where both graphs can say (NodeGraph.GetToolsInNode, Resolve 21.2+)."""
+    """Nodes 1..n whose tools differ, ignoring order, where both graphs can say (NodeGraph.GetToolsInNode, Resolve
+    21.2+). Same comparison as bottb's place_main.py grade()."""
     a, b = getattr(og, "GetToolsInNode", None), getattr(ng, "GetToolsInNode", None)
     if not (callable(a) and callable(b)):
         return []
-    return [i for i in range(1, n + 1) if (a(i) or []) != (b(i) or [])]
+    names = lambda t: sorted(map(str, t.values() if isinstance(t, dict) else (t or [])))   # a dict: its tool names
+    return [i for i in range(1, n + 1) if names(a(i)) != names(b(i))]
 
 
 def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tuple[str, str]:
@@ -178,8 +180,9 @@ def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tup
     There is no CDL-only route that skips CopyGrades (Dean, 2026-12-06): a node's Primaries hold more than its CDL
     (contrast, temperature, ...), which only CopyGrades carries. Same rule and order as bottb's place_main.py grade().
 
-    CopyGrades returning False stops the run, except on the node1 route. Node count, LUTs and (where readable) each
-    node's tools are read back after CopyGrades; a LUT that didn't come over is set from the original's GetLUT
+    CopyGrades returning False stops the run, except on the node1 route; SetCDL is accepted unless it returns False.
+    Node count and LUTs are read back after CopyGrades, CDLs after SetCDL, and last (where readable) each node's tools,
+    ignoring order; a LUT that didn't come over is set from the original's GetLUT
     (NodeGraph.SetLUT) and read back. The run stops (Mismatch) on any read-back that still differs. Returns (lut_how,
     cdl_how): lut_how "CopyGrades" or "SetLUT fallback"; cdl_how "SetCDL" (set and read back), "none" (the original
     has no CDL; read-back only) or "unchecked (no GetCDL)".
@@ -216,12 +219,8 @@ def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tup
         check(not still, f"{name}: LUT read-back after the SetLUT fallback differs on nodes {still}: "
                          f"{[og.GetLUT(i) for i in still]} vs {[ng.GetLUT(i) for i in still]}")
         lut_how = "SetLUT fallback"
-    if not only_node1:
-        # what CopyGrades is there for: the tools a CDL doesn't hold (Primaries' contrast, temperature, ...)
-        bad = tools_diff(og, ng, n)
-        check(not bad, f"{name}: CopyGrades left the node tools different on nodes {bad}: "
-                       f"{[og.GetToolsInNode(i) for i in bad]} vs {[ng.GetToolsInNode(i) for i in bad]}")
     if not has_cdl_api:
+        check_tools(og, new, n, name, only_node1, "after CopyGrades")
         return lut_how, "unchecked (no GetCDL)"
     cdls = {i: orig.GetCDL(i) for i in range(1, n + 1)}
     if any(cdls.values()):
@@ -232,7 +231,20 @@ def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tup
     still = cdl_diff(orig, new, n)
     check(not still, f"{name}: CDL read-back differs on nodes {still}: "
                      f"{[orig.GetCDL(i) for i in still]} vs {[new.GetCDL(i) for i in still]}")
+    check_tools(og, new, n, name, only_node1, "after CopyGrades and SetCDL")
     return lut_how, "SetCDL" if any(cdls.values()) else "none"
+
+
+def check_tools(og, new, n: int, name: str, only_node1: bool, when: str) -> None:
+    """What CopyGrades is there for: the tools a CDL doesn't hold (Primaries' contrast, temperature, ...). Compared
+    after SetCDL, because a CDL CopyGrades dropped (the 9-of-9 case SetCDL repairs) can also be missing from
+    GetToolsInNode until it is set again; order isn't compared. Skipped on the node1 route, where only node 1 shows."""
+    if only_node1:
+        return
+    ng = new.GetNodeGraph()
+    bad = tools_diff(og, ng, n)
+    check(not bad, f"{name}: the node tools differ from the original's on nodes {bad} {when}: "
+                   f"{[og.GetToolsInNode(i) for i in bad]} vs {[ng.GetToolsInNode(i) for i in bad]}")
 
 
 def is_multicam(item) -> bool:
