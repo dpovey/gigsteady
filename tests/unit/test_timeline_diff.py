@@ -160,3 +160,12 @@ def test_graded_content_passes_a_regrade_and_flags_a_slip_and_other_content():
     other = [np.clip(rng.normal(120, 40, (270, 480, 3)), 0, 255).astype(np.uint8) for _ in range(40)]
     _, c0 = td.graded_content(zip(base, other), 40)
     assert c0 < td.CONTENT_MIN
+
+
+def test_angle_parse_strips_the_render_in_place_suffix():
+    """A RiP'd item is renamed "<clip> - <angle> Render NN.mov"; its cut is named like the multicam cut it replaced."""
+    assert td.angle_of("Show Multicam - Angle A Render 12.mov") == "Angle A"
+    assert td.angle_of("Show Multicam - Angle A") == "Angle A"
+    assert td.angle_of("Angle B Render 3") == "Angle B"
+    assert td.angle_of("Show Multicam - Angle A Renderer") == "Angle A Renderer"     # not a RiP suffix
+    assert f"{td.angle_tag(td.angle_of('Show Multicam - Photo Pit Render 18.mov'))}_rec100" == "PP_rec100"
