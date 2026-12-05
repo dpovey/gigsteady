@@ -244,6 +244,9 @@ class Timeline:
         return {"timelineResolutionWidth": "3840", "timelineResolutionHeight": "2160", "timelineFrameRate": "25"}.get(k)
 
     def GetCurrentVideoItem(self):
+        if self.w.unsettled > 0:        # the playhead hasn't settled: Resolve still reports nothing
+            self.w.unsettled -= 1
+            return None
         h, m, s, f = (int(x) for x in self.playhead.split(":"))
         fr = ((h * 60 + m) * 60 + s) * 25 + f
         for tr in reversed(self.tracks["video"]):
@@ -421,10 +424,11 @@ class World:
     EXPORT_DRT = "drt"
 
     def __init__(self, copy_cdl=True, setcdl_works=True, with_cdl_api=True, copy_lut=True, setlut_works=True,
-                 multicam_copies_nothing=False, grab_fails=0, drx_works=True):
+                 multicam_copies_nothing=False, grab_fails=0, drx_works=True, unsettled=0):
         self.copy_cdl, self.setcdl_works, self.with_cdl_api = copy_cdl, setcdl_works, with_cdl_api
         self.copy_lut, self.setlut_works = copy_lut, setlut_works
         self.multicam_copies_nothing, self.grab_fails, self.drx_works = multicam_copies_nothing, grab_fails, drx_works
+        self.unsettled = unsettled
         self.setcdl_calls, self.setlut_calls, self.imports = [], [], []
         self.drx_applied, self.grabs, self.appended, self.deleted_stills = [], [], [], 0
         self.page = "edit"

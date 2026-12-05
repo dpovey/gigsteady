@@ -80,3 +80,28 @@ def test_patch_never_overwrites_and_checks_an_existing_copy(tmp_path):
         drt.patch_archive(src, dst, [("Clip - Angle A Render 12.mov", "A_100.mov")])
     with pytest.raises(ValueError, match="expected 1"):
         drt.patch_archive(src, tmp_path / "p2.drt", [("missing.mov", "A_100.mov")])
+
+
+def test_a_di_copy_older_than_its_overlay_stops(tmp_path):
+    import os
+    src, media = _archive(tmp_path)
+    di = media / "A_100_DI.mov"
+    di.write_bytes(b"overlay pixels")              # same size, from before a re-render
+    os.utime(di, (1, 1))
+    with pytest.raises(ValueError, match="older"):
+        drt.patch_archive(src, tmp_path / "p.drt", [("Clip - Angle A Render 12.mov", "A_100.mov")])
+
+
+def test_radiometry_with_xml_entities_is_matched_and_written_escaped(tmp_path):
+    src, media = _archive(tmp_path)
+    with zipfile.ZipFile(src) as z:
+        pool = z.read(drt.POOL).decode().replace("RAD-DWG-DI", "RAD &amp; DI")
+    src2 = tmp_path / "s2.drt"
+    with zipfile.ZipFile(src2, "w") as z:
+        z.writestr(drt.POOL, pool)
+    dst = tmp_path / "p.drt"
+    drt.patch_archive(src2, dst, [("Clip - Angle A Render 12.mov", "A_100.mov")])
+    with zipfile.ZipFile(dst) as z:
+        out = z.read(drt.POOL).decode()
+    assert out.count("<Radiometry>RAD &amp; DI</Radiometry>") == 2
+    assert drt._xml(out) is not None

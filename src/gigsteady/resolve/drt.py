@@ -24,6 +24,7 @@ import struct
 import uuid
 from pathlib import Path
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape
 from zipfile import ZipFile
 
 POOL = "MediaPool/Master/MpFolder.xml"
@@ -161,8 +162,10 @@ def clip_file(clip_hex: str) -> Path:
     if len(recs) != 1:
         raise ValueError(f"<Clip> blob has {len(recs)} records, expected 1")
     fields = pb_parse(recs[0][1])
-    folder = next(v.decode() for f, t, v in fields if (f, t) == (1, "b"))
-    name = next(v.decode() for f, t, v in fields if (f, t) == (2, "b"))
+    folder = next((v.decode() for f, t, v in fields if (f, t) == (1, "b")), None)
+    name = next((v.decode() for f, t, v in fields if (f, t) == (2, "b")), None)
+    if folder is None or name is None:
+        raise ValueError("<Clip> blob has no folder (field 1) or file name (field 2)")
     return Path(folder) / name
 
 
@@ -177,7 +180,8 @@ def patch_archive(source: str | Path, destination: str | Path, pairs, copy=shuti
     """Write `destination`, a copy of the .drt `source` in which each overlay clip of `pairs` ((RiP clip name,
     overlay clip name), pool clip names) takes the RiP clip's Radiometry and points at <overlay stem>_DI.<ext>, a copy
     of its file made here (an existing copy of the same size is reused; a different size stops). Never overwrites
-    `destination`. Returns [{overlay, rip, file, di_file}]."""
+    `destination`. A copy older than its overlay (the overlay re-rendered since) stops the patch: remove it and run
+    again. Returns [{overlay, rip, file, di_file}]."""
     source, destination = Path(source), Path(destination)
     if destination.exists():
         raise FileExistsError(f"{destination} exists")
@@ -200,9 +204,10 @@ def patch_archive(source: str | Path, destination: str | Path, pairs, copy=shuti
             end = pool.index("</Sm2MpVideoClip>", begin)
             block = pool[begin:end]
             want, have = rip.findtext("Video//Radiometry"), ov.findtext("Video//Radiometry")
-            if not want or not have or block.count(f"<Radiometry>{have}</Radiometry>") != 1:
+            # findtext unescapes; the raw XML is matched and written escaped
+            if not want or not have or block.count(f"<Radiometry>{escape(have)}</Radiometry>") != 1:
                 raise ValueError(f"{ov_name}: Radiometry not found once (RiP {bool(want)}, overlay {bool(have)})")
-            block = block.replace(f"<Radiometry>{have}</Radiometry>", f"<Radiometry>{want}</Radiometry>")
+            block = block.replace(f"<Radiometry>{escape(have)}</Radiometry>", f"<Radiometry>{escape(want)}</Radiometry>")
             clip = ov.findtext("Video//Clip")
             before = clip_file(clip)
             after = di_path(before)
@@ -211,6 +216,8 @@ def patch_archive(source: str | Path, destination: str | Path, pairs, copy=shuti
             if after.exists():
                 if after.stat().st_size != before.stat().st_size:
                     raise ValueError(f"{after} exists with a different size from {before.name}")
+                if after.stat().st_mtime < before.stat().st_mtime:
+                    raise ValueError(f"{after} is older than {before.name} (re-rendered since?): remove it and patch again")
             else:
                 copy(before, after)
             if block.count(f"<Clip>{clip}</Clip>") != 1:
@@ -218,7 +225,8 @@ def patch_archive(source: str | Path, destination: str | Path, pairs, copy=shuti
             block = block.replace(f"<Clip>{clip}</Clip>", f"<Clip>{_retarget(clip, after.name)}</Clip>")
             pool = pool[:begin] + block + pool[end:]
             ids += [(ov.attrib["DbId"], str(uuid.uuid4())),
-                    (ov.findtext("UniqueMediaPoolItemId"), str(uuid.uuid4())), (str(before), str(after))]
+                    (ov.findtext("UniqueMediaPoolItemId"), str(uuid.uuid4())),
+                    (escape(str(before)), escape(str(after)))]
             done.append({"overlay": ov_name, "rip": rip_name, "file": str(before), "di_file": str(after)})
         with ZipFile(destination, "x") as out:
             for m in z.infolist():

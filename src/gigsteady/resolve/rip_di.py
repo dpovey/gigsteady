@@ -51,6 +51,11 @@ def interpretation(clip) -> tuple:
     return tuple(clip.GetClipProperty(k) for k in INPUT_KEYS)
 
 
+def same_interpretation(a: tuple, b: tuple) -> bool:
+    """Equal and every value present: two empty reads (an unmanaged project, a renamed property) prove nothing."""
+    return a == b and all(a)
+
+
 def di_clips(mp, rows: list[dict]) -> dict:
     """{overlay output path: its _DI pool clip} for the rip rows, each read back against its RiP source clip.
     Mismatch when a _DI clip or a RiP clip is missing, or the interpretations differ."""
@@ -62,7 +67,7 @@ def di_clips(mp, rows: list[dict]) -> dict:
         check(src is not None, f"{m['name']}: RiP source {m['src']} is not in the media pool")
         check(di is not None, f"{m['name']}: no {Path(want).name} in the media pool; run the DI route first "
                               "(scripts/resolve_rip_di.py export, patch, import)")
-        check(interpretation(di) == interpretation(src),
+        check(same_interpretation(interpretation(di), interpretation(src)),
               f"{m['name']}: {Path(want).name} reads {interpretation(di)}, its RiP clip {interpretation(src)}")
         out[m["output"]] = di
     return out
@@ -128,11 +133,12 @@ class Route:
             pool.update({x.GetClipProperty("File Path"): x for x in new})
             check(all(t in pool for t in todo), "import paths")
         clips = [pool[m["output"]] for m in rows] + [pool[m["src"]] for m in rows]
-        scratch = self.mp.CreateTimelineFromClips(name, clips)
-        check(scratch is not None and scratch.GetName() == name, "scratch timeline not created")
-        self.state["scratch"].append({"name": name, "id": scratch.GetUniqueId()})
-        self.save()
         try:
+            scratch = self.mp.CreateTimelineFromClips(name, clips)
+            if scratch is not None:     # recorded under the name it got, so delete_scratch can find it
+                self.state["scratch"].append({"name": scratch.GetName(), "id": scratch.GetUniqueId()})
+                self.save()
+            check(scratch is not None and scratch.GetName() == name, f"scratch timeline {name!r} not created as named")
             ok = scratch.Export(str(out_drt), self.r.EXPORT_DRT)
             check(bool(ok) and out_drt.exists(), f"export returned {ok}; {out_drt} {'exists' if out_drt.exists() else 'missing'}")
         finally:

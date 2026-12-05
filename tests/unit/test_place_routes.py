@@ -173,3 +173,38 @@ def test_route_guards(tmp_path):
     sc.name = "renamed by someone"
     with pytest.raises(Mismatch, match="renamed"):
         r.delete_scratch()
+
+
+# ---- review fixes ---------------------------------------------------------------------------------------------
+
+def test_drx_grab_waits_for_the_playhead_and_reruns_in_the_same_job(tmp_path):
+    w, tl, job = _scene(tmp_path, unsettled=1)
+    orig = _mc(w, tl, 1200, 1300, [{"lut": LUT, "cdl": dict(IDENTITY)}, {"lut": "", "cdl": None, "tools": ["Dehaze"]}])
+    a = place.grab_drx(w, w.project, tl, orig, job / "drx", "A_1200", sleep=lambda s: None)
+    b = place.grab_drx(w, w.project, tl, orig, job / "drx", "A_1200", sleep=lambda s: None)
+    assert a != b and a.exists() and b.exists() and len(w.grabs) == 2      # first try saw no item, second grabbed
+
+
+def test_node1_route_refuses_an_enabled_later_node_on_the_overlay(tmp_path):
+    w, tl, job = _scene(tmp_path)
+    w.multicam_copies_nothing = False      # this build carries the nodes, and turns node 2 on
+    orig = _mc(w, tl, 1100, 1200, [{"lut": LUT, "cdl": dict(IDENTITY)}, {"lut": "", "cdl": None, "enabled": False}])
+    new = w.item(tl, 2, 1100, 1200, "ov", nodes=[])
+    real = orig.CopyGrades
+
+    def copy_on(targets):
+        real(targets)
+        for t in targets:
+            t.nodes[1]["enabled"] = True
+    orig.CopyGrades = copy_on
+    with pytest.raises(Mismatch, match="nodes \\[2\\] enabled"):
+        place.copy_grade(orig, new, "ov", only_node1=True)
+
+
+def test_empty_interpretations_prove_nothing(tmp_path):
+    empty = {"Input Color Space": "", "Input Gamma": ""}
+    w, tl, job, m = _rip_scene(tmp_path, di_props=empty)
+    next(c for c in w.project.mp.root.clips if c.path == m["src"]).props.update(empty)
+    tp, _ = _placer(w, tl, job)
+    with pytest.raises(Mismatch, match="reads"):
+        tp.run([m])
