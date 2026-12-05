@@ -120,3 +120,15 @@ def test_cli_writes_the_files_and_never_overwrites(tmp_path, monkeypatch):
         raise AssertionError("overwrote")
     except SystemExit as e:
         assert "exists" in str(e)
+
+
+def test_an_unselected_angle_that_cannot_be_mapped_does_not_stop_the_run(tmp_path):
+    cut = _cut(_row(79500, 79530, "Desk", 20), _row(79530, 79550, "Pit", 190))   # Pit runs past its file
+    res = shotlist.build(cut, _project(tmp_path), ("Desk",), frame_count=None, timecode=None)
+    assert res.problems == [] and len(res.report["unmapped_other_angles"]) == 1 and len(res.items) == 2
+
+
+def test_drop_frame_timecode_is_refused():
+    import pytest
+    with pytest.raises(ValueError, match="drop-frame"):
+        shotlist.tc_frames("01:00:00;02", 30)

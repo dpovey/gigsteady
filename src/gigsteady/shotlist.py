@@ -50,7 +50,9 @@ def ffprobe_timecode(path: str) -> str | None:
 
 
 def tc_frames(tc: str, fps: int) -> int:
-    h, m, s, f = (int(x) for x in tc.replace(";", ":").split(":"))
+    if ";" in tc:
+        raise ValueError(f"drop-frame timecode {tc}: not handled")
+    h, m, s, f = (int(x) for x in tc.split(":"))
     return ((h * 60 + m) * 60 + s) * fps + f
 
 
@@ -116,10 +118,10 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
           timecode=ffprobe_timecode) -> Result:
     """The shot list. Problems (offset mismatches, unchecked angles, RiP files that don't fit) are collected, not
     raised, so the report names all of them; the caller refuses to write shots when there are any."""
-    fps = int(cut_list.get("fps") or P.fps)
+    fps = round(float(cut_list.get("fps") or P.fps))     # nominal rate; drop-frame timecodes are refused
     rip_dirs = [Path(d) for d in rip_dirs]
     rip_files = {int(k): v for k, v in (rip_files or {}).items()}
-    shots, every, problems = [], [], []
+    shots, every, problems, unmapped = [], [], [], []
     checks: dict[str, dict] = {}
     rows = [r for r in cut_list["items"] if str(r.get("track", "V1")) in ("V1", "1")]
     for r in sorted(rows, key=lambda r: r["record_in"]):
@@ -133,6 +135,7 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
                 "item_id": r.get("id"), "angle": ang, "zoom_x": zoom,
                 "item_transform": {"zoom": [zoom, zoom]} if zoom != 1.0 else {}}
         src = src_in = None
+        selected = ang in angles
         try:
             if rip:
                 f = Path(rip_files[a]) if a in rip_files else find_rip_file(name, rip_dirs)
@@ -155,7 +158,9 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
                         "angle_transform": tr}
                 c = checks.setdefault(ang, {"checked": 0, "offsets": {}, "changed_since_export": []})
                 fx = fcpxml_multicam_frame(P, a, b)
-                if fx and fx[0] == ang:
+                if not selected:
+                    pass        # seen for through-edits only; its offset doesn't gate the run
+                elif fx and fx[0] == ang:
                     c["checked"] += 1
                     off = mt - fx[1]
                     c["offsets"][str(off)] = c["offsets"].get(str(off), 0) + 1
@@ -164,11 +169,15 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
                 else:
                     c["changed_since_export"].append(a)
         except (KeyError, ValueError) as e:
-            problems.append(f"item at {a} ({name}): {e}")
-            continue
+            if selected:
+                problems.append(f"item at {a} ({name}): {e}")
+                continue
+            # an angle not stabilised: only needed for through-edit detection, so an unmapped one is noted
+            unmapped.append(f"{a} ({name}): {e}")
+            src = src_in = None
         every.append(Item(record_start=a, record_end=b, angle=ang, src=src, src_in=src_in,
                           dynamic_zoom=bool(r.get("dynamic_zoom")), name=name))
-        if ang in angles:
+        if selected:
             if r.get("dynamic_zoom"):
                 shot["dynamic_zoom"] = True
             shots.append(shot)
@@ -178,7 +187,8 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
             (problems.append(msg) if not allow_unchecked else checks.setdefault(ang, {}).update(warning=msg))
     shots, decisions = apply_through_edits(shots, every, policy)
     report = {"items": len(rows), "shots": len(shots), "rip_shots": sum(s.get("kind") == "rip" for s in shots),
-              "angles": list(angles), "offset_checks": checks, "problems": problems}
+              "angles": list(angles), "offset_checks": checks, "unmapped_other_angles": unmapped,
+              "problems": problems}
     return Result(shots, every, decisions, report, problems)
 
 

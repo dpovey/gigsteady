@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import tempfile
 import time
 from pathlib import Path
 
@@ -177,6 +178,9 @@ def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tup
     if only_node1:
         n = 1
         check(ng.GetNumNodes() >= 1, f"{name}: the overlay has no node to set")
+        if callable(getattr(ng, "GetNodeEnabled", None)):     # later nodes, if CopyGrades brought any, must be off
+            on = [i for i in range(2, ng.GetNumNodes() + 1) if ng.GetNodeEnabled(i)]
+            check(not on, f"{name}: the original shows node 1 only, the overlay has nodes {on} enabled")
     else:
         n = og.GetNumNodes()
         check(n == ng.GetNumNodes(), f"{name}: grade read-back: {ng.GetNumNodes()} nodes, the original has {n}")
@@ -253,25 +257,27 @@ def grab_drx(resolve, project, tl, orig, out_dir: Path, prefix: str, settle: flo
     n = orig.GetEnd() - orig.GetStart()
     rec = orig.GetStart() + min(10, n // 2)
     page0, tc0 = resolve.GetCurrentPage(), tl.GetCurrentTimecode()
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    still = album = None
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    out_dir = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=out_dir))   # its own folder: a rerun can't collide
+    still = album = cur = None
     try:
         check(resolve.OpenPage("color"), "could not open the Color page")
         tl.SetCurrentTimecode(frames_tc(rec, timeline_fps(tl)))
-        for _ in range(tries):
+        for _ in range(tries):      # until the playhead has settled on the original and a still comes back
             sleep(settle)
             cur = tl.GetCurrentVideoItem()
-            check(cur is not None and cur.GetUniqueId() == orig.GetUniqueId(),
-                  f"{prefix}: the item under the playhead at {rec} is {cur and cur.GetName()!r}, not the original")
+            if cur is None or cur.GetUniqueId() != orig.GetUniqueId():
+                continue
             still = tl.GrabStill()
             if still:
                 break
+        check(cur is not None and cur.GetUniqueId() == orig.GetUniqueId(),
+              f"{prefix}: after {tries} tries the item under the playhead at {rec} is {cur and cur.GetName()!r}, "
+              "not the original (an item on a track above it?)")
         check(still is not None, f"{prefix}: GrabStill returned None {tries} times")
         album = project.GetGallery().GetCurrentStillAlbum()
-        before = set(out_dir.glob(f"{prefix}*.drx"))
         ok = album.ExportStills([still], str(out_dir), prefix, "drx")
-        new = sorted(set(out_dir.glob(f"{prefix}*.drx")) - before)
+        new = sorted(out_dir.glob("*.drx"))
         check(len(new) == 1, f"{prefix}: ExportStills returned {ok}, wrote {len(new)} .drx files")
         return new[0]
     finally:
