@@ -3,10 +3,18 @@
 Behaviour knobs model what Resolve was seen to do: `copy_cdl=False` makes CopyGrades leave the CDL behind,
 `setcdl_works=False` makes SetCDL a no-op, `with_cdl_api=False` removes GetCDL/SetCDL (older Resolve), `copy_lut=False` makes CopyGrades leave
 the LUTs behind, `setlut_works=False` makes NodeGraph.SetLUT a no-op. Item and
-timeline ids are counters, so tests can assert exactly which items a step touched."""
+timeline ids are counters, so tests can assert exactly which items a step touched.
+
+For the DRX and DI routes: `multicam_copies_nothing=True` makes CopyGrades from an item whose media pool item is of
+Type "Multicam" leave the target's single default node alone (Resolve 21.2.1); `grab_fails=N` makes the first N
+GrabStill calls return None; a .drx written by ExportStills is JSON of the grabbed item's nodes, which
+ApplyGradeFromDRX reads; a .drt written by Timeline.Export is JSON of its clips' paths, and ImportTimelineFromFile
+adds the clips that file's "di" list names, with the interpretation given there."""
 from __future__ import annotations
 
 import itertools
+import json
+from pathlib import Path
 
 _ids = itertools.count(1)
 
@@ -37,6 +45,19 @@ class NodeGraph:
     def GetLUT(self, i):
         return self.item.nodes[i - 1]["lut"]
 
+    def GetNodeEnabled(self, i):
+        return self.item.nodes[i - 1].get("enabled", True)
+
+    def GetToolsInNode(self, i):
+        return self.item.nodes[i - 1].get("tools", [])
+
+    def ApplyGradeFromDRX(self, path, mode):
+        self.item.w.drx_applied.append((path, mode))
+        nodes = json.loads(Path(path).read_text())
+        if self.item.w.drx_works:
+            self.item.nodes = [dict(n) for n in nodes]
+        return self.item.w.drx_works
+
     def SetLUT(self, i, path):
         self.item.w.setlut_calls.append((i, path))
         if self.item.w.setlut_works:
@@ -45,11 +66,16 @@ class NodeGraph:
 
 
 class MediaPoolItem:
-    def __init__(self, path):
+    def __init__(self, path, props=None):
         self.path, self.id = path, uid("mpi")
+        self.props = {"File Path": path, "Input Color Space": "Rec.709", "Input Gamma": "Rec.709", **(props or {})}
 
     def GetClipProperty(self, k):
-        return self.path if k == "File Path" else None
+        return self.props.get(k)
+
+    def SetClipProperty(self, k, v):
+        self.props[k] = v
+        return True
 
     def GetUniqueId(self):
         return self.id
@@ -73,8 +99,10 @@ class Folder:
 
 
 class TimelineItem:
-    def __init__(self, world, start, end, name, left=0, nodes=None, group=None, props=None, cdl_api=True):
+    def __init__(self, world, start, end, name, left=0, nodes=None, group=None, props=None, cdl_api=True,
+                 media_type=None):
         self.w, self.start, self.end, self.name, self.left = world, start, end, name, left
+        self.mpi = MediaPoolItem(f"/media/{name}", {"Type": media_type}) if media_type else None
         self.id = uid("item")
         self.nodes = nodes if nodes is not None else [{"lut": "", "cdl": dict(IDENTITY)}]
         self.group = group
@@ -87,7 +115,11 @@ class TimelineItem:
     def clone(self):
         c = TimelineItem(self.w, self.start, self.end, self.name, self.left, [dict(n) for n in self.nodes], self.group,
                          dict(self.props), cdl_api=hasattr(self, "GetCDL"))
+        c.mpi = self.mpi
         return c
+
+    def GetMediaPoolItem(self):
+        return self.mpi
 
     def GetStart(self):
         return self.start
@@ -125,6 +157,8 @@ class TimelineItem:
         return NodeGraph(self)
 
     def CopyGrades(self, targets):
+        if self.w.multicam_copies_nothing and self.mpi is not None and self.mpi.GetClipProperty("Type") == "Multicam":
+            return True
         for t in targets:
             t.nodes = [{"lut": n["lut"] if self.w.copy_lut else "", "cdl": dict(n["cdl"]) if (self.w.copy_cdl and n["cdl"]) else
                         (dict(IDENTITY) if n["cdl"] else n["cdl"])} for n in self.nodes]
@@ -207,7 +241,29 @@ class Timeline:
         return True
 
     def GetSetting(self, k):
-        return {"timelineResolutionWidth": "3840", "timelineResolutionHeight": "2160"}.get(k)
+        return {"timelineResolutionWidth": "3840", "timelineResolutionHeight": "2160", "timelineFrameRate": "25"}.get(k)
+
+    def GetCurrentVideoItem(self):
+        h, m, s, f = (int(x) for x in self.playhead.split(":"))
+        fr = ((h * 60 + m) * 60 + s) * 25 + f
+        for tr in reversed(self.tracks["video"]):
+            for it in tr["items"]:
+                if tr["enabled"] and it.start <= fr < it.end:
+                    return it
+        return None
+
+    def GrabStill(self):
+        self.w.grabs.append((self.w.page, self.playhead))
+        if self.w.grab_fails > 0:
+            self.w.grab_fails -= 1
+            return None
+        return Still(self.GetCurrentVideoItem())
+
+    def Export(self, path, kind):
+        assert kind == "drt"
+        with open(path, "w") as f:
+            json.dump({"clips": [c.path for c in self.clips]}, f)
+        return True
 
     def GetCurrentTimecode(self):
         return self.playhead
@@ -226,6 +282,35 @@ class Timeline:
     def ClearMarkInOut(self, kind="all"):
         self.inout = {}
         return True
+
+
+class Still:
+    def __init__(self, item):
+        self.item = item
+
+
+class Album:
+    def __init__(self, world):
+        self.w, self.stills = world, []
+
+    def ExportStills(self, stills, folder, prefix, fmt):
+        assert fmt == "drx"
+        for i, st in enumerate(stills, 1):
+            with open(f"{folder}/{prefix}_1.{i}.1.drx", "w") as f:
+                json.dump(st.item.nodes, f)
+        return True
+
+    def DeleteStills(self, stills):
+        self.w.deleted_stills += len(stills)
+        return True
+
+
+class Gallery:
+    def __init__(self, world):
+        self.album = Album(world)
+
+    def GetCurrentStillAlbum(self):
+        return self.album
 
 
 class MediaPool:
@@ -263,13 +348,30 @@ class MediaPool:
         self.root.subs = [f for f in self.root.subs if f not in folders]
         return True
 
+    def CreateTimelineFromClips(self, name, clips):
+        tl = Timeline(self.w, name, 1, 1)
+        tl.clips = list(clips)
+        self.w.project.timelines.append(tl)
+        return tl
+
+    def ImportTimelineFromFile(self, path, opts):
+        assert opts.get("setProjectSettings") is False
+        d = json.loads(Path(path).read_text())
+        tl = Timeline(self.w, opts["timelineName"], 1, 1)
+        self.w.project.timelines.append(tl)
+        for x in d.get("di", []):
+            self.root.clips.append(MediaPoolItem(x["path"], x.get("props")))
+        return tl
+
     def AppendToTimeline(self, infos):
         tl = self.w.project.current
         out = []
         for d in infos:
             n = d["endFrame"] - d["startFrame"]           # endFrame exclusive
+            self.w.appended.append(d["mediaPoolItem"])
+            nodes = ([{"lut": "", "cdl": dict(IDENTITY)}] if self.w.multicam_copies_nothing else [])
             it = TimelineItem(self.w, d["recordFrame"], d["recordFrame"] + n, d["mediaPoolItem"].path.rsplit("/", 1)[-1],
-                              left=d["startFrame"], nodes=[], cdl_api=self.w.with_cdl_api)
+                              left=d["startFrame"], nodes=nodes, cdl_api=self.w.with_cdl_api)
             tl.tracks["video"][d["trackIndex"] - 1]["items"].append(it)
             out.append(it)
         tl.playhead, tl.inout = "00:00:00:00", {}           # Resolve moves the playhead and clears In/Out
@@ -282,6 +384,10 @@ class Project:
         self.mp = MediaPool(world)
         self.groups = [ColorGroup("CAM A"), ColorGroup("CAM B")]
         self.rendering = False
+        self.gallery = Gallery(world)
+
+    def GetGallery(self):
+        return self.gallery
 
     def GetName(self):
         return self.name
@@ -312,11 +418,24 @@ class Project:
 class World:
     """resolve.GetProjectManager().GetCurrentProject() -> project."""
 
-    def __init__(self, copy_cdl=True, setcdl_works=True, with_cdl_api=True, copy_lut=True, setlut_works=True):
+    EXPORT_DRT = "drt"
+
+    def __init__(self, copy_cdl=True, setcdl_works=True, with_cdl_api=True, copy_lut=True, setlut_works=True,
+                 multicam_copies_nothing=False, grab_fails=0, drx_works=True):
         self.copy_cdl, self.setcdl_works, self.with_cdl_api = copy_cdl, setcdl_works, with_cdl_api
         self.copy_lut, self.setlut_works = copy_lut, setlut_works
+        self.multicam_copies_nothing, self.grab_fails, self.drx_works = multicam_copies_nothing, grab_fails, drx_works
         self.setcdl_calls, self.setlut_calls, self.imports = [], [], []
+        self.drx_applied, self.grabs, self.appended, self.deleted_stills = [], [], [], 0
+        self.page = "edit"
         self.project = Project(self, "Show")
+
+    def GetCurrentPage(self):
+        return self.page
+
+    def OpenPage(self, page):
+        self.page = page
+        return True
 
     def GetProjectManager(self):
         return self

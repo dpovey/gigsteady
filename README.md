@@ -61,6 +61,16 @@ one timeline only, so they aren't flagged). `CopyGrades` can leave a node's LUT 
 deliveries), so each overlay's LUTs and CDLs are read back and, where they differ, set from the original's `GetLUT`
 (`NodeGraph.SetLUT`) and `GetCDL` (`SetCDL`); the run stops only if one still differs, and logs which overlays needed it.
 
+Two kinds of original need more than `CopyGrades`, which carried nothing from multicam items on Resolve 21.2.1. A
+multicam original whose later nodes are all disabled shows node 1, so node 1's LUT and CDL are set and compared. One
+with a later node enabled (an OFX, a second corrector) gets its grade as a DRX: a gallery still grabbed on the Color
+page with the playhead inside the original (before the overlay covers it), exported, applied with
+`ApplyGradeFromDRX`, and read back node by node. An overlay rendered from a Render in Place file (shot `"kind": "rip"`)
+must be interpreted like the RiP file, and the API can't set Input Gamma, so `scripts/resolve_rip_di.py` runs the
+offline route first (`export` a scratch timeline as .drt, `patch` it to give each overlay its RiP clip's
+interpretation and a `<stem>_DI.mov` copy, `import` it and read back, `cleanup` the scratch timelines), and the
+placer places the `_DI` clips.
+
 When other work depends on a timeline's unique id, `resolve_place.py <job> --track <name> --timeline-id <id>` places
 on an existing, unlocked track of the current timeline instead, with the same per-shot steps and no duplicate. It
 refuses on another timeline or when anything sits in an overlay's span on that track, diffs a before/after snapshot

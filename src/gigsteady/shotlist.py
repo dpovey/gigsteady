@@ -148,7 +148,7 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
                 shot = {**base, "src": src, "in": h, "out": h + n, "kind": "rip", "rip_name": name,
                         "rip_handle": h, "angle_transform": {}}
             else:
-                key, mc = _multicam(P, name)
+                _, mc = _multicam(P, name)
                 mt = int(r["multicam_frame"])
                 src, src_in, tr = angle_source(P, mc, ang, mt, n)
                 shot = {**base, "src": src, "in": src_in, "out": src_in + n, "kind": "multicam",
