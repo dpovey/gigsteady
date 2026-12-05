@@ -50,7 +50,9 @@ Every output gets a `.json` report (mode, crop, de-blur stats, handles used) and
 
 The `scripts/resolve_*.py` tools run with the system Python against a running Resolve (external scripting set to
 Local). They read the timeline (`resolve_items.py`, `resolve_export_fcpxml.py`), turn multicam cuts into source
-shots through an FCPXML export (`shots_from_fcpxml.py`), and place finished results on a *duplicate* of the
+shots through an FCPXML export (`shots_from_fcpxml.py`; after the editor has changed the cut, `gigsteady shots
+<cut_list.json> <any export.fcpxml> shots.json --rip-dir <renders>` takes the cut from a live cut list, checks each
+angle's multicam offset against the export, and takes Render in Place items from their files), and place finished results on a *duplicate* of the
 timeline (`resolve_place.py`): one change at a time, each read back, grades copied with `CopyGrades`, transforms
 composed, and an undo that removes only what it created (it refuses if the duplicate was renamed or adopted, since
 another timeline may then be playing its media). `eval/timeline_diff.py` then compares renders of the two
@@ -58,6 +60,16 @@ timelines cut by cut (`--state` takes another placer's log; `--expect-colour <ap
 one timeline only, so they aren't flagged). `CopyGrades` can leave a node's LUT or CDL behind (it did on every graded overlay of three
 deliveries), so each overlay's LUTs and CDLs are read back and, where they differ, set from the original's `GetLUT`
 (`NodeGraph.SetLUT`) and `GetCDL` (`SetCDL`); the run stops only if one still differs, and logs which overlays needed it.
+
+Two kinds of original need more than `CopyGrades`, which carried nothing from multicam items on Resolve 21.2.1. A
+multicam original whose later nodes are all disabled shows node 1, so node 1's LUT and CDL are set and compared. One
+with a later node enabled (an OFX, a second corrector) gets its grade as a DRX: a gallery still grabbed on the Color
+page with the playhead inside the original (before the overlay covers it), exported, applied with
+`ApplyGradeFromDRX`, and read back node by node. An overlay rendered from a Render in Place file (shot `"kind": "rip"`)
+must be interpreted like the RiP file, and the API can't set Input Gamma, so `scripts/resolve_rip_di.py` runs the
+offline route first (`export` a scratch timeline as .drt, `patch` it to give each overlay its RiP clip's
+interpretation and a `<stem>_DI.mov` copy, `import` it and read back, `cleanup` the scratch timelines), and the
+placer places the `_DI` clips.
 
 When other work depends on a timeline's unique id, `resolve_place.py <job> --track <name> --timeline-id <id>` places
 on an existing, unlocked track of the current timeline instead, with the same per-shot steps and no duplicate. It

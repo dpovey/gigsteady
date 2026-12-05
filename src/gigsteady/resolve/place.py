@@ -19,14 +19,28 @@ on the current timeline; AddTrack/ImportMedia/AppendToTimeline can clear In/Out 
 restored); GetIsTrackEnabled/GetIsTrackLocked read False on a timeline that isn't the current one (read them while it
 is); CopyGrades can return without carrying a node's CDL (seen on two songs, on 6 of 6 graded overlays on one), which
 TimelineItem.SetCDL from the original's GetCDL repairs.
+
+Two kinds of original need more than CopyGrades (grade_route):
+- **A multicam original with more than one node.** CopyGrades from a multicam item carried nothing on Resolve 21.2.1
+  (0 of 16). When its nodes after the first are all disabled, the picture is node 1, so node 1's LUT and CDL are set
+  and compared ("node1"). When one of them is enabled (an OFX or a second corrector), its grade comes over as a DRX:
+  a gallery still grabbed on the Color page with the playhead inside the original (before the overlay covers it),
+  exported as .drx, applied with NodeGraph.ApplyGradeFromDRX, and read back node by node (LUT, tools, enable, CDL).
+  GrabStill returned None until the playhead had settled, so each try waits `settle` seconds first.
+- **A Render in Place original** (shot "kind": "rip"): the overlay must be interpreted like the RiP file, which the API
+  can't set, so the placer places the <stem>_DI.mov clip the DI route made (gigsteady.resolve.rip_di), after reading
+  its interpretation back against the RiP clip's.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
+import tempfile
+import time
 from pathlib import Path
 
 from ..edits import matched_zoom, overlay_zoom
+from .names import shows_angle
 
 TRANSFORM_KEYS = ("ZoomX", "ZoomY", "RotationAngle", "Pan", "Tilt")
 
@@ -147,7 +161,7 @@ def lut_diff(og, ng, n: int) -> list[int]:
     return [i for i in range(1, n + 1) if (og.GetLUT(i) or "") != (ng.GetLUT(i) or "")]
 
 
-def copy_grade(orig, new, name: str, log=print) -> tuple[str, str]:
+def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tuple[str, str]:
     """CopyGrades orig -> new, then read back node count, LUTs and CDLs, with a fallback for each.
 
     CopyGrades has returned without carrying the LUT (6 of 6 overlays on one delivery) or the CDL (6 of 6 on two
@@ -155,11 +169,21 @@ def copy_grade(orig, new, name: str, log=print) -> tuple[str, str]:
     read back; when a CDL differs, set each node's CDL from orig's GetCDL (nodes with no CDL are left alone) and read
     back. Stop only if the node count differs or a read-back still differs after its fallback. Returns
     (lut_how, cdl_how): "CopyGrades" or "SetLUT fallback"; "CopyGrades", "SetCDL fallback" or "unchecked (no GetCDL)".
+
+    ``only_node1``: the original's later nodes are all disabled, so only node 1 shows; the node count isn't compared
+    and only node 1's LUT and CDL are (grade_route "node1").
     """
     orig.CopyGrades([new])
     og, ng = orig.GetNodeGraph(), new.GetNodeGraph()
-    n = og.GetNumNodes()
-    check(n == ng.GetNumNodes(), f"{name}: grade read-back: {ng.GetNumNodes()} nodes, the original has {n}")
+    if only_node1:
+        n = 1
+        check(ng.GetNumNodes() >= 1, f"{name}: the overlay has no node to set")
+        if callable(getattr(ng, "GetNodeEnabled", None)):     # later nodes, if CopyGrades brought any, must be off
+            on = [i for i in range(2, ng.GetNumNodes() + 1) if ng.GetNodeEnabled(i)]
+            check(not on, f"{name}: the original shows node 1 only, the overlay has nodes {on} enabled")
+    else:
+        n = og.GetNumNodes()
+        check(n == ng.GetNumNodes(), f"{name}: grade read-back: {ng.GetNumNodes()} nodes, the original has {n}")
     lut_how = "CopyGrades"
     bad = lut_diff(og, ng, n)
     if bad:
@@ -191,6 +215,90 @@ def copy_grade(orig, new, name: str, log=print) -> tuple[str, str]:
     return lut_how, "SetCDL fallback"
 
 
+def is_multicam(item) -> bool:
+    f = getattr(item, "GetMediaPoolItem", None)
+    mpi = f() if callable(f) else None
+    return bool(mpi) and mpi.GetClipProperty("Type") == "Multicam"
+
+
+def grade_route(orig) -> str:
+    """How an overlay gets its original's grade: "copy" (CopyGrades with read-back and fallbacks), "node1" (a
+    multicam original whose later nodes are all disabled) or "drx" (a multicam original with a later node enabled).
+    Without NodeGraph.GetNodeEnabled (before 21.2) node enables can't be read, so it stays "copy"."""
+    og = orig.GetNodeGraph()
+    n = og.GetNumNodes() if og else 0
+    if n <= 1 or not is_multicam(orig) or not callable(getattr(og, "GetNodeEnabled", None)):
+        return "copy"
+    return "drx" if any(og.GetNodeEnabled(i) for i in range(2, n + 1)) else "node1"
+
+
+def node_signature(g) -> list:
+    """Per node: LUT, tools, enable (what a DRX must carry)."""
+    tools = getattr(g, "GetToolsInNode", None)
+    return [(g.GetLUT(i) or "", tools(i) if callable(tools) else None, g.GetNodeEnabled(i))
+            for i in range(1, g.GetNumNodes() + 1)]
+
+
+def frames_tc(frame: int, fps: int) -> str:
+    return f"{frame // (3600 * fps):02}:{frame // (60 * fps) % 60:02}:{frame // fps % 60:02}:{frame % fps:02}"
+
+
+def timeline_fps(tl) -> int:
+    v = float(tl.GetSetting("timelineFrameRate") or 0)
+    check(v > 0 and v == int(v), f"timeline frame rate {v}: only whole-number rates are handled")
+    return int(v)
+
+
+def grab_drx(resolve, project, tl, orig, out_dir: Path, prefix: str, settle: float = 1.5, sleep=time.sleep,
+             tries: int = 3) -> Path:
+    """The original's grade as a .drx: Color page, playhead inside the original, a gallery still, exported, the still
+    deleted, page and playhead put back. The playhead's current video item must be the original (nothing above it),
+    or the still would carry another item's grade."""
+    n = orig.GetEnd() - orig.GetStart()
+    rec = orig.GetStart() + min(10, n // 2)
+    page0, tc0 = resolve.GetCurrentPage(), tl.GetCurrentTimecode()
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    out_dir = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=out_dir))   # its own folder: a rerun can't collide
+    still = album = cur = None
+    try:
+        check(resolve.OpenPage("color"), "could not open the Color page")
+        tl.SetCurrentTimecode(frames_tc(rec, timeline_fps(tl)))
+        for _ in range(tries):      # until the playhead has settled on the original and a still comes back
+            sleep(settle)
+            cur = tl.GetCurrentVideoItem()
+            if cur is None or cur.GetUniqueId() != orig.GetUniqueId():
+                continue
+            still = tl.GrabStill()
+            if still:
+                break
+        check(cur is not None and cur.GetUniqueId() == orig.GetUniqueId(),
+              f"{prefix}: after {tries} tries the item under the playhead at {rec} is {cur and cur.GetName()!r}, "
+              "not the original (an item on a track above it?)")
+        check(still is not None, f"{prefix}: GrabStill returned None {tries} times")
+        album = project.GetGallery().GetCurrentStillAlbum()
+        ok = album.ExportStills([still], str(out_dir), prefix, "drx")
+        new = sorted(out_dir.glob("*.drx"))
+        check(len(new) == 1, f"{prefix}: ExportStills returned {ok}, wrote {len(new)} .drx files")
+        return new[0]
+    finally:
+        if still is not None:
+            (album or project.GetGallery().GetCurrentStillAlbum()).DeleteStills([still])
+        resolve.OpenPage(page0)
+        tl.SetCurrentTimecode(tc0)
+
+
+def apply_drx(orig, new, path: Path, name: str) -> str:
+    """ApplyGradeFromDRX on the overlay, then read back every node (LUT, tools, enable) and CDL against the original."""
+    ok = new.GetNodeGraph().ApplyGradeFromDRX(str(path), 0)
+    og, ng = orig.GetNodeGraph(), new.GetNodeGraph()
+    a, b = node_signature(og), node_signature(ng)
+    check(a == b, f"{name}: DRX read-back differs (ApplyGradeFromDRX returned {ok}): original {a}, overlay {b}")
+    if callable(getattr(orig, "GetCDL", None)):
+        bad = cdl_diff(orig, new, og.GetNumNodes())
+        check(not bad, f"{name}: DRX read-back: CDL differs on nodes {bad}")
+    return "ApplyGradeFromDRX"
+
+
 def save_view(tl) -> dict:
     return {"timeline": tl.GetName(), "timeline_id": tl.GetUniqueId(), "playhead": tl.GetCurrentTimecode(),
             "inout": tl.GetMarkInOut()}
@@ -215,6 +323,7 @@ class Placement:
 
     def __init__(self, resolve, job: Path, log=print):
         self.r, self.job, self.log = resolve, Path(job), log
+        self.settle, self.sleep = 1.5, time.sleep       # GrabStill's wait for the playhead (DRX route)
         self.p = resolve.GetProjectManager().GetCurrentProject()
         self.mp = self.p.GetMediaPool()
         self.state_p = self.job / self.STATE
@@ -232,6 +341,23 @@ class Placement:
     def guard(self) -> None:
         check(not self.p.IsRenderingInProgress(), "a render is in progress")
 
+    def guard_write(self, tl) -> None:
+        """Before a write: the same project, no render, `tl` still the current timeline (by unique id)."""
+        p = self.r.GetProjectManager().GetCurrentProject()
+        check(p is not None and p.GetName() == self.state["project"], f"project is {p and p.GetName()!r}, "
+                                                                       f"placing in {self.state['project']!r}")
+        check(not p.IsRenderingInProgress(), "a render is in progress")
+        cur = p.GetCurrentTimeline()
+        check(cur is not None and cur.GetUniqueId() == tl.GetUniqueId(),
+              f"current timeline is {cur and cur.GetName()!r}, not {tl.GetName()!r}")
+
+    def media(self, rows: list[dict]) -> tuple[list[str], dict]:
+        """(outputs to import, {output: pool clip} already decided). Rows of kind "rip" place their _DI clip from
+        the DI route (gigsteady.resolve.rip_di), read back against the RiP clip; they are never imported here."""
+        from .rip_di import di_clips
+        di = di_clips(self.mp, rows) if any(m.get("kind") == "rip" for m in rows) else {}
+        return list(dict.fromkeys(m["output"] for m in rows if m["output"] not in di)), di
+
     def skip_editor_rows(self, manifest: list[dict]) -> list[dict]:
         """Record the through-edit parts left to the editor; return the rows to place (status ok)."""
         for m in manifest:
@@ -245,7 +371,7 @@ class Placement:
         """One overlay: append on `track` of the current timeline tl, colour group, grade (copy_grade), transform.
         Returns its placed record (also appended to the state), or None when skipped for Dynamic Zoom."""
         orig = v1.get((m["record_start"], m["record_end"]))
-        check(orig is not None and orig.GetName().endswith(m["angle"]), f"{m['name']}: original not found on V1")
+        check(orig is not None and shows_angle(orig.GetName(), m["angle"]), f"{m['name']}: original not found on V1")
         props = orig.GetProperty() or {}
         # a merged through-edit assumed no part had Dynamic Zoom; one that has it now would leave a crop jump
         check(not (m.get("part_of") and props.get("DynamicZoomEnabled")),
@@ -255,6 +381,13 @@ class Placement:
             self.save()
             self.log(m["name"], "skipped (dynamic zoom)")
             return None
+        route = grade_route(orig)
+        drx = None
+        if route == "drx":      # grabbed before the overlay covers the original
+            self.guard_write(tl)
+            drx = grab_drx(self.r, self.p, tl, orig, self.job / "drx", m["name"], self.settle, self.sleep)
+            self.log(f"{m['name']}: multicam original with an enabled node after node 1; grade grabbed as {drx.name}")
+        self.guard_write(tl)
         new = self.mp.AppendToTimeline([{"mediaPoolItem": by_path[m["output"]], "startFrame": m["place_start"],
                                          "endFrame": m["place_end"], "recordFrame": m["record_start"],
                                          "trackIndex": track, "mediaType": 1}]) or []
@@ -275,7 +408,10 @@ class Placement:
             it.AssignToColorGroup(g)
             check(it.GetColorGroup() is not None and it.GetColorGroup().GetName() == g.GetName(),
                   f"{m['name']}: colour group")
-        lut_how, cdl_how = copy_grade(orig, it, m["name"], self.log)
+        if route == "drx":
+            lut_how = cdl_how = apply_drx(orig, it, drx, m["name"])
+        else:
+            lut_how, cdl_how = copy_grade(orig, it, m["name"], self.log, only_node1=route == "node1")
         if cdl_how.startswith("unchecked") and not self.state.get("cdl_check_skipped"):
             self.state["cdl_check_skipped"] = True
             self.log("this Resolve has no TimelineItem.GetCDL: grade read-back compares LUTs only")
@@ -295,7 +431,8 @@ class Placement:
         rec = {"name": m["name"], "record_start": m["record_start"], "record_end": m["record_end"],
                "item": it.GetUniqueId(), "cover_extra": round(extra, 4), "group_by": how, "lut_how": lut_how, "cdl_how": cdl_how,
                "editor_zoom": props.get("ZoomX", 1.0), "stab_zoom": m.get("stab_zoom"), "angle_zoom": angle_zoom,
-               "original": orig.GetUniqueId(), "nodes": ng.GetNumNodes(),
+               "original": orig.GetUniqueId(), "nodes": ng.GetNumNodes(), "grade_route": route,
+               "drx": str(drx) if drx else None, "kind": m.get("kind", "multicam"),
                "lut": ng.GetLUT(1) if ng.GetNumNodes() else None, "group": g.GetName() if g else None, "transform": tr}
         self.state["placed"].append(rec)
         self.state["cdl_fallbacks"] = sum(x["cdl_how"] == "SetCDL fallback" for x in self.state["placed"])
@@ -318,7 +455,7 @@ class Placement:
                 rec["result"] = "editor: Dynamic Zoom item, match its crop by hand"
             else:
                 it = v1.get((c["record_start"], c["record_end"]))
-                check(it is not None and it.GetName().endswith(c["angle"]), f"crop match {c['record_start']}: item not found")
+                check(it is not None and shows_angle(it.GetName(), c["angle"]), f"crop match {c['record_start']}: item not found")
                 check(not it.GetProperty("DynamicZoomEnabled"), f"crop match {c['record_start']}: has Dynamic Zoom")
                 was = {k: it.GetProperty(k) or 1.0 for k in ("ZoomX", "ZoomY")}
                 want = matched_zoom(was["ZoomX"], ov["editor_zoom"] or 1.0, ov["transform"]["ZoomX"],
@@ -426,12 +563,13 @@ class Placer(Placement):
         self.save()
         self.mp.SetCurrentFolder(folder)
         rows = self.skip_editor_rows(manifest)
-        paths = list(dict.fromkeys(m["output"] for m in rows))   # one output can serve several parts
-        mpis = self.mp.ImportMedia(paths) or []
+        paths, di = self.media(rows)   # one output can serve several parts; rip rows use their _DI clips
+        mpis = (self.mp.ImportMedia(paths) or []) if paths else []
         self.state["created"]["media"] = [x.GetUniqueId() for x in mpis]
         self.save()
         by_path = {x.GetClipProperty("File Path"): x for x in mpis}
         check(len(mpis) == len(paths) and all(p in by_path for p in paths), "import count/paths")
+        by_path.update(di)
         self.log(f"imported {len(mpis)} clips into bin {name}")
 
         # 5. place, grade, transform: one clip at a time; 6. crop matches
@@ -683,13 +821,13 @@ class TrackPlacer(Placement):
             check(folder is not None and folder.GetName() == name, "bin not created")
             self.state["created"]["bin"] = folder.GetUniqueId()
         self.mp.SetCurrentFolder(folder)
-        paths = list(dict.fromkeys(m["output"] for m in rows))
+        paths, di = self.media(rows)
         have = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []}
         todo = [x for x in paths if x not in have]
         new = (self.mp.ImportMedia(todo) or []) if todo else []
         self.state["created"]["media"] = [x.GetUniqueId() for x in new]
         self.save()
-        by_path = {**have, **{x.GetClipProperty("File Path"): x for x in new}}
+        by_path = {**have, **{x.GetClipProperty("File Path"): x for x in new}, **di}
         check(all(x in by_path for x in paths), "import paths")
         self.log(f"bin {name}: {len(new)} clips imported, {len(paths) - len(new)} already there")
         v1 = {(it.GetStart(), it.GetEnd()): it for it in tl.GetItemListInTrack("video", 1)}

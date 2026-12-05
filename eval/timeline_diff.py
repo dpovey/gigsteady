@@ -32,6 +32,9 @@ Two rules keep the flags to real findings (one delivered song: two false flags o
   non-zero offset. One disagreeing sample is reported (timing_offsets) but not flagged: PP 273155's "-2" was one
   sample, and 5 of 5 frames registered best at 0 when re-checked.
 
+A cut's angle comes from the item name with any Render in Place suffix removed ("... - <angle> Render 18.mov" is
+<angle>), so a RiP-sourced cut is named, and matched to its placement, like the multicam cut it replaced.
+
 Both renders are streamed in step, one ffmpeg pipe each per cut, keeping only the master frames a timing probe
 compares against, so memory doesn't grow with cut length (whole cuts decoded at once peaked at 7.9 GB).
 """
@@ -45,6 +48,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+from gigsteady.resolve.names import angle_of, tag as angle_tag
 
 W, H = 960, 540
 TIMING_POINTS = 5          # frames per cut tested for a better match one or two frames away
@@ -323,9 +328,8 @@ def main() -> None:
         lo, hi = max(it["start"], a.range_start), min(it["end"], a.range_start + n_total)
         if hi <= lo:
             continue
-        ang = it["name"].split(" - ")[-1]
-        tag = {"Static Desk": "SD", "Photo Pit": "PP"}.get(ang, ang)
-        name = f"{tag}_rec{it['start']}"
+        ang = angle_of(it["name"])      # a Render in Place item is "... - <angle> Render NN.mov"
+        name = f"{angle_tag(ang)}_rec{it['start']}"
         k, n = lo - a.range_start, hi - lo
         row = {"cut": name, "angle": ang, "rec_start": lo, "frames": n, "placed": name in placed,
                "graded": graded(lo, hi, colour),
