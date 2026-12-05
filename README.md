@@ -61,7 +61,7 @@ one timeline only, so they aren't flagged). `CopyGrades` left the CDL behind on 
 releases in a row. So every overlay gets `CopyGrades` for its node structure, LUTs and the primaries a CDL doesn't
 hold (a LUT left behind is set from `GetLUT` with `NodeGraph.SetLUT`), then `SetCDL` from the original's `GetCDL` on
 every node that has one, whatever `CopyGrades` did. The run stops if `CopyGrades` returns False or a read-back (node
-count, LUTs, node tools, CDLs) differs. bottb's promoted `doc/production/scripts/resolve/place_main.py`, which places
+count, LUTs, CDLs, then each node's tools, compared after `SetCDL` and ignoring order) differs. bottb's promoted `doc/production/scripts/resolve/place_main.py`, which places
 on the main timeline's overlay track, is being changed to the same rule; older copies in song folders aren't.
 
 Two kinds of original need more than `CopyGrades`, which carried nothing from multicam items on Resolve 21.2.1. A
