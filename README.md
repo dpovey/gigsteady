@@ -50,7 +50,9 @@ Every output gets a `.json` report (mode, crop, de-blur stats, handles used) and
 
 The `scripts/resolve_*.py` tools run with the system Python against a running Resolve (external scripting set to
 Local). They read the timeline (`resolve_items.py`, `resolve_export_fcpxml.py`), turn multicam cuts into source
-shots through an FCPXML export (`shots_from_fcpxml.py`), and place finished results on a *duplicate* of the
+shots through an FCPXML export (`shots_from_fcpxml.py`; after the editor has changed the cut, `gigsteady shots
+<cut_list.json> <any export.fcpxml> shots.json --rip-dir <renders>` takes the cut from a live cut list, checks each
+angle's multicam offset against the export, and takes Render in Place items from their files), and place finished results on a *duplicate* of the
 timeline (`resolve_place.py`): one change at a time, each read back, grades copied with `CopyGrades`, transforms
 composed, and an undo that removes only what it created (it refuses if the duplicate was renamed or adopted, since
 another timeline may then be playing its media). `eval/timeline_diff.py` then compares renders of the two

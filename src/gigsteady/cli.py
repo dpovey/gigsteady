@@ -89,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--note", default="", help="extra HTML shown under the instructions")
     p.add_argument("--crop", help="x,y of the full-resolution crop (default: frame centre)")
     p.add_argument("--jobs", type=int, default=3)
+    sub.add_parser("shots", help="shot list from a live cut list and an FCPXML's angle table: "
+                                 "shots <cut_list.json> <export.fcpxml> <shots.json> [--rip-dir D] (see shotlist.py)")
     sub.add_parser("analyse-frames", help="analysis for the OFX plugin: raw luma frames on stdin (see frames.py)")
     p = sub.add_parser("eval", help="independent checks: gyro-truth <clip> <start:n>... | boundaries <render> "
                                     "--record-in N --overlays manifest.json | overlays <job> [--state place_state.json]")
@@ -98,6 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["analyse-frames"]:  # its own flags (argparse REMAINDER can't take leading --options)
         from .frames import main as frames_main
         return frames_main(argv[1:])
+    if argv[:1] == ["shots"]:
+        from .shotlist import main as shots_main
+        return shots_main(argv[1:])
     a = ap.parse_args(argv)
     if a.cmd == "probe":
         from .probe import probe
