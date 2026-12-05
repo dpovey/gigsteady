@@ -22,6 +22,7 @@ outputs have none), fill thinner than about 2 lines at 4K, and a corner wedge sh
 usage: gigsteady eval overlays <job> [--state <job>/place_state.json | place_track_state.json] [--frames 5]
        [--threshold 0.1] [--out <dir>]     writes overlays.json and overlays_sheet.jpg (default <job>/report)
        exit 1 when an overlay fails, 2 when there is nothing to check
+With --grade-render <render> --record-in N it checks the overlays' grade on pixels instead (eval/overlay_grade.py).
 """
 from __future__ import annotations
 
@@ -226,6 +227,10 @@ def sheet(tiles_by_row: list[list[np.ndarray]], path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if any(x == "--grade-render" or x.startswith("--grade-render=") for x in argv):             # the grade on pixels (eval.overlay_grade), not the black-edge check
+        from . import overlay_grade
+        return overlay_grade.main(argv)
     ap = argparse.ArgumentParser(prog="gigsteady eval overlays", description=__doc__.split("\n\n")[0])
     ap.add_argument("job", type=Path, help="job directory (manifest.json from scripts/manifest.py)")
     ap.add_argument("--state", type=Path, help="place_state.json or place_track_state.json: measure as placed")

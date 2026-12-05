@@ -10,15 +10,16 @@
   written to the job; any change outside the target track, other than the crop matches' V1 zooms, stops the run.
 
 Both modes run the same per-shot steps (Placement.place_shot, Placement.crop_match): append with an exclusive
-endFrame, colour group, CopyGrades with LUT and CDL read-back (and SetLUT/SetCDL fallbacks, copy_grade), the composed
+endFrame, colour group, the grade (copy_grade: CopyGrades, then SetCDL from the original's GetCDL on every node,
+every node read back), the composed
 transform, then the crop matches. Each step is one change, read back before the next; the first mismatch stops the
 run (raise Mismatch). Everything created is recorded in the job's state file as it is made.
 
 Resolve 21.1 facts relied on: AddTrack only adds at the top; AppendToTimeline's endFrame is exclusive and it places
 on the current timeline; AddTrack/ImportMedia/AppendToTimeline can clear In/Out and move the playhead (saved and
 restored); GetIsTrackEnabled/GetIsTrackLocked read False on a timeline that isn't the current one (read them while it
-is); CopyGrades can return without carrying a node's CDL (seen on two songs, on 6 of 6 graded overlays on one), which
-TimelineItem.SetCDL from the original's GetCDL repairs.
+is); CopyGrades returns without carrying a node's CDL (9 of 9 graded overlays on Immigrant Song, the third release in
+a row), so the CDL is always set with TimelineItem.SetCDL from the original's GetCDL and read back.
 
 Two kinds of original need more than CopyGrades (grade_route):
 - **A multicam original with more than one node.** CopyGrades from a multicam item carried nothing on Resolve 21.2.1
@@ -161,20 +162,38 @@ def lut_diff(og, ng, n: int) -> list[int]:
     return [i for i in range(1, n + 1) if (og.GetLUT(i) or "") != (ng.GetLUT(i) or "")]
 
 
-def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tuple[str, str]:
-    """CopyGrades orig -> new, then read back node count, LUTs and CDLs, with a fallback for each.
+def tools_diff(og, ng, n: int) -> list[int]:
+    """Nodes 1..n whose tool lists differ, where both graphs can say (NodeGraph.GetToolsInNode, Resolve 21.2+)."""
+    a, b = getattr(og, "GetToolsInNode", None), getattr(ng, "GetToolsInNode", None)
+    if not (callable(a) and callable(b)):
+        return []
+    return [i for i in range(1, n + 1) if (a(i) or []) != (b(i) or [])]
 
-    CopyGrades has returned without carrying the LUT (6 of 6 overlays on one delivery) or the CDL (6 of 6 on two
-    others). When a node's LUT differs, set it on new's node graph from orig's GetLUT (SetLUT(i, "") clears one) and
-    read back; when a CDL differs, set each node's CDL from orig's GetCDL (nodes with no CDL are left alone) and read
-    back. Stop only if the node count differs or a read-back still differs after its fallback. Returns
-    (lut_how, cdl_how): "CopyGrades" or "SetLUT fallback"; "CopyGrades", "SetCDL fallback" or "unchecked (no GetCDL)".
+
+def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tuple[str, str]:
+    """The original's grade onto the overlay: CopyGrades for the node structure, LUTs and everything a CDL doesn't
+    hold, then SetCDL from the original's GetCDL on every node that has one, whatever CopyGrades did, then every
+    compared node's CDL read back. CopyGrades dropped the CDL on 9 of 9 graded overlays on Immigrant Song, after
+    6 of 6 on Drops of Jupiter and Dumb Things, so the CDL is always set rather than repaired after a failure.
+    There is no CDL-only route that skips CopyGrades (Dean, 2026-12-06): a node's Primaries hold more than its CDL
+    (contrast, temperature, ...), which only CopyGrades carries. Same rule and order as bottb's place_main.py grade().
+
+    CopyGrades returning False stops the run, except on the node1 route. Node count, LUTs and (where readable) each
+    node's tools are read back after CopyGrades; a LUT that didn't come over is set from the original's GetLUT
+    (NodeGraph.SetLUT) and read back. The run stops (Mismatch) on any read-back that still differs. Returns (lut_how,
+    cdl_how): lut_how "CopyGrades" or "SetLUT fallback"; cdl_how "SetCDL" (set and read back), "none" (the original
+    has no CDL; read-back only) or "unchecked (no GetCDL)".
 
     ``only_node1``: the original's later nodes are all disabled, so only node 1 shows; the node count isn't compared
     and only node 1's LUT and CDL are (grade_route "node1").
     """
-    orig.CopyGrades([new])
+    has_cdl_api = callable(getattr(orig, "GetCDL", None))
+    ok = orig.CopyGrades([new])
     og, ng = orig.GetNodeGraph(), new.GetNodeGraph()
+    if ok is False:
+        # the node1 route already expects CopyGrades from a multicam original to carry nothing, and sets node 1 itself
+        check(only_node1, f"{name}: CopyGrades returned False")
+        log(f"{name}: CopyGrades returned False (multicam original); node 1 is set and read back below")
     if only_node1:
         n = 1
         check(ng.GetNumNodes() >= 1, f"{name}: the overlay has no node to set")
@@ -197,22 +216,23 @@ def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tup
         check(not still, f"{name}: LUT read-back after the SetLUT fallback differs on nodes {still}: "
                          f"{[og.GetLUT(i) for i in still]} vs {[ng.GetLUT(i) for i in still]}")
         lut_how = "SetLUT fallback"
-    if not callable(getattr(orig, "GetCDL", None)):
+    if not only_node1:
+        # what CopyGrades is there for: the tools a CDL doesn't hold (Primaries' contrast, temperature, ...)
+        bad = tools_diff(og, ng, n)
+        check(not bad, f"{name}: CopyGrades left the node tools different on nodes {bad}: "
+                       f"{[og.GetToolsInNode(i) for i in bad]} vs {[ng.GetToolsInNode(i) for i in bad]}")
+    if not has_cdl_api:
         return lut_how, "unchecked (no GetCDL)"
-    bad = cdl_diff(orig, new, n)
-    if not bad:
-        return lut_how, "CopyGrades"
-    check(callable(getattr(new, "SetCDL", None)),
-          f"{name}: CopyGrades left the CDL different on nodes {bad} and this Resolve has no SetCDL")
-    log(f"{name}: CopyGrades didn't carry the CDL on nodes {bad}; setting it from the original")
-    for i in bad:
-        c = orig.GetCDL(i)
-        if c:              # a node with no CDL on the original: nothing to set (a CDL on the new one stays a mismatch)
-            new.SetCDL(cdl_args(i, c))
+    cdls = {i: orig.GetCDL(i) for i in range(1, n + 1)}
+    if any(cdls.values()):
+        check(callable(getattr(new, "SetCDL", None)), f"{name}: this Resolve has GetCDL but no SetCDL on the overlay")
+    for i, c in cdls.items():
+        if c:              # a node with no CDL on the original: nothing to set (a CDL on the new one is a mismatch)
+            check(new.SetCDL(cdl_args(i, c)) is not False, f"{name}: SetCDL on node {i} returned False")
     still = cdl_diff(orig, new, n)
-    check(not still, f"{name}: CDL read-back after the SetCDL fallback differs on nodes {still}: "
+    check(not still, f"{name}: CDL read-back differs on nodes {still}: "
                      f"{[orig.GetCDL(i) for i in still]} vs {[new.GetCDL(i) for i in still]}")
-    return lut_how, "SetCDL fallback"
+    return lut_how, "SetCDL" if any(cdls.values()) else "none"
 
 
 def is_multicam(item) -> bool:
@@ -336,6 +356,8 @@ class Placement:
                       "crop_matched": [], "started": dt.datetime.now().isoformat()}
 
     def save(self) -> None:
+        for k in ("copygrades", "cdl_fallbacks"):      # counts an earlier placer wrote, no longer kept up to date
+            self.state.pop(k, None)
         self.state_p.write_text(json.dumps(self.state, indent=1))
 
     def guard(self) -> None:
@@ -433,9 +455,10 @@ class Placement:
                "editor_zoom": props.get("ZoomX", 1.0), "stab_zoom": m.get("stab_zoom"), "angle_zoom": angle_zoom,
                "original": orig.GetUniqueId(), "nodes": ng.GetNumNodes(), "grade_route": route,
                "drx": str(drx) if drx else None, "kind": m.get("kind", "multicam"),
-               "lut": ng.GetLUT(1) if ng.GetNumNodes() else None, "group": g.GetName() if g else None, "transform": tr}
+               "lut": ng.GetLUT(1) if ng.GetNumNodes() else None, "group": g.GetName() if g else None, "transform": tr,
+               "cdl": it.GetCDL(1) if callable(getattr(it, "GetCDL", None)) and ng.GetNumNodes() else None}
         self.state["placed"].append(rec)
-        self.state["cdl_fallbacks"] = sum(x["cdl_how"] == "SetCDL fallback" for x in self.state["placed"])
+        self.state["cdl_set"] = sum(x["cdl_how"] == "SetCDL" for x in self.state["placed"])
         self.state["lut_fallbacks"] = sum(x.get("lut_how") == "SetLUT fallback" for x in self.state["placed"])
         self.save()
         self.log(m["name"], "placed", tr, f"LUT by {lut_how}, CDL by {cdl_how}")
@@ -479,7 +502,8 @@ class Placement:
 
     def summary(self) -> str:
         return (f"placed={len(self.state['placed'])} skipped={len(self.state['skipped'])} "
-                f"lut_fallback={self.state.get('lut_fallbacks', 0)} cdl_fallback={self.state.get('cdl_fallbacks', 0)}")
+                f"cdl_set={self.state.get('cdl_set', 0)} "
+                f"lut_fallback={self.state.get('lut_fallbacks', 0)}")
 
 
 def frame_of(tl) -> tuple[int, int]:

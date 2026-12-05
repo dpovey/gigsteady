@@ -93,13 +93,18 @@ def main(argv: list[str] | None = None) -> int:
                                  "shots <cut_list.json> <export.fcpxml> <shots.json> [--rip-dir D] (see shotlist.py)")
     sub.add_parser("analyse-frames", help="analysis for the OFX plugin: raw luma frames on stdin (see frames.py)")
     p = sub.add_parser("eval", help="independent checks: gyro-truth <clip> <start:n>... | boundaries <render> "
-                                    "--record-in N --overlays manifest.json | overlays <job> [--state place_state.json]")
-    p.add_argument("what", choices=["gyro-truth", "boundaries", "overlays"])
+                                    "--record-in N --overlays manifest.json | overlays <job> [--state place_state.json] "
+                                    "[--grade-render <render> --record-in N --apply-list <list>] | shake <shots.json> "
+                                    "[--labels <calls>] [--record SONG] | shake --summary")
+    p.add_argument("what", choices=["gyro-truth", "boundaries", "overlays", "shake"])
     p.add_argument("rest", nargs=argparse.REMAINDER)
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["analyse-frames"]:  # its own flags (argparse REMAINDER can't take leading --options)
         from .frames import main as frames_main
         return frames_main(argv[1:])
+    if argv[:2] == ["eval", "shake"]:   # the same: `eval shake --summary` starts with an option
+        from .eval import shake
+        return shake.main(argv[2:])
     if argv[:1] == ["shots"]:
         from .shotlist import main as shots_main
         return shots_main(argv[1:])
