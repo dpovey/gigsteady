@@ -12,13 +12,14 @@ multiplied by the editor's zoom on the cut, because a 1.5x crop shows shake 1.5x
   travel_fw     net sigma-12 displacement over the cut, frame widths
   l1_corr_max   the largest correction the L1 planner applies at crop 1.10 (px at 4K)
 
-The rule (a starting point, not settled): stabilise when jitter_rms >= JITTER_MIN or sway_rms >= SWAY_MIN. Slow pans
-and travel never count. The 3 px line came from the gap in one song's distribution (Immigrant Song, 1.97 -> 3.55),
-so every song with the editor's calls is recorded in the label file (``--record``), and ``--labels`` reports where
-the rule and the calls disagree. On Immigrant Song the 11 cuts Dean stabilised are exactly the ones at jitter >= 3 px;
-the sway line would have added 21774 (sway 109 px, jitter 0.96 px), which he left alone.
+The rule (Dean, 2026-12-06): stabilise when jitter_rms >= JITTER_MIN (3 px). There is no wobble line: sway_rms is
+measured and recorded but doesn't decide, and slow pans and travel never count. On Immigrant Song the 11 cuts Dean
+stabilised are exactly those at jitter >= 3 px (the gap is 1.97 -> 3.55), and he left 21774 alone at sway 109 px,
+jitter 0.96 px, which a 100 px wobble line would have stabilised. The 3 px line still rests on that one song's gap, so
+every song with the editor's calls is recorded in the label file (``--record``), and ``--labels`` reports where the
+rule and the calls disagree. ``--sway N`` tries a wobble line against the labels; it is off by default.
 
-usage: gigsteady eval shake <shots.json> [--out shake.csv] [--labels <calls>] [--jitter 3] [--sway 100]
+usage: gigsteady eval shake <shots.json> [--out shake.csv] [--labels <calls>] [--jitter 3] [--sway N]
                             [--from-csv <earlier shake.csv>] [--record <song> [--db <label file>]]
        gigsteady eval shake --summary [--db <label file>]
 
@@ -41,7 +42,7 @@ import numpy as np
 
 HANDLES = 25
 JITTER_MIN = 3.0           # px rms at 4K
-SWAY_MIN = 100.0           # px rms at 4K
+SWAY_MIN = None            # no wobble line (Dean, 2026-12-06); a number tries one, px rms at 4K
 HALF_DIAG_4K = float(np.hypot(1920, 1080))
 CALLS = ("stabilise", "leave")
 COLUMNS = ("name", "in", "out", "frames", "zoom", "jitter_rms", "jitter_p95", "sway_rms", "pan_fw_s_p90", "travel_fw",
@@ -110,14 +111,16 @@ def measure(shot: dict) -> dict:
             "gyro": t.report.get("gyro", "none"), "r2": t.report.get("r2")}
 
 
-def rule_call(row: dict, jitter_min: float = JITTER_MIN, sway_min: float = SWAY_MIN) -> tuple[str, str]:
+def rule_call(row: dict, jitter_min: float = JITTER_MIN, sway_min: float | None = SWAY_MIN) -> tuple[str, str]:
     j, s = float(row["jitter_rms"]), float(row["sway_rms"])
     why = []
     if j >= jitter_min:
         why.append(f"jitter {j:.2f} >= {jitter_min}")
-    if s >= sway_min:
+    if sway_min is not None and s >= sway_min:
         why.append(f"sway {s:.1f} >= {sway_min}")
-    return ("stabilise", "; ".join(why)) if why else ("leave", f"jitter {j:.2f} < {jitter_min}, sway {s:.1f} < {sway_min}")
+    if why:
+        return "stabilise", "; ".join(why)
+    return "leave", f"jitter {j:.2f} < {jitter_min}" + (f", sway {s:.1f} < {sway_min}" if sway_min is not None else "")
 
 
 def read_labels(path: Path) -> dict[str, str]:
@@ -131,7 +134,7 @@ def read_labels(path: Path) -> dict[str, str]:
 
 
 def compare(rows: list[dict], labels: dict[str, str], jitter_min: float = JITTER_MIN,
-            sway_min: float = SWAY_MIN) -> dict:
+            sway_min: float | None = SWAY_MIN) -> dict:
     """The rule against the calls: agreement, each disagreement, and the gap each metric leaves between the calls
     (the largest value left alone and the smallest stabilised)."""
     lab = [r for r in rows if r["name"] in labels]
@@ -167,7 +170,7 @@ def record(db_path: Path, song: str, rows: list[dict], labels: dict[str, str], s
     return entry
 
 
-def summary(db: dict, jitter_min: float = JITTER_MIN, sway_min: float = SWAY_MIN) -> dict:
+def summary(db: dict, jitter_min: float = JITTER_MIN, sway_min: float | None = SWAY_MIN) -> dict:
     """Every labelled song pooled: the rule's agreement and each metric's gap."""
     rows, labels = [], {}
     for s in db["songs"]:
@@ -191,7 +194,8 @@ def _from_csv(path: Path) -> dict[str, dict]:
 
 
 def _report(cmp: dict) -> str:
-    lines = [f"rule (jitter >= {cmp['rule']['jitter_min']} or sway >= {cmp['rule']['sway_min']}) against the calls: "
+    sw = cmp["rule"]["sway_min"]
+    lines = [f"rule (jitter >= {cmp['rule']['jitter_min']}{f' or sway >= {sw}' if sw is not None else ''}) against the calls: "
              f"{cmp['agree']} of {cmp['labelled']} agree"]
     for d in cmp["disagree"]:
         lines.append(f"  DISAGREE {d['name']}: called {d['call']}, rule says {d['rule']} ({d['why']})")
@@ -207,7 +211,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", type=Path, help="CSV of the measurements (a .json beside it holds the rows and calls)")
     ap.add_argument("--labels", type=Path, help="the editor's calls: shots.selection.json or {name: call}")
     ap.add_argument("--jitter", type=float, default=JITTER_MIN)
-    ap.add_argument("--sway", type=float, default=SWAY_MIN)
+    ap.add_argument("--sway", type=float, default=SWAY_MIN, help="try a wobble line (off by default: Dean, 2026-12-06)")
     ap.add_argument("--from-csv", type=Path, help="take the metrics from an earlier shake CSV instead of measuring")
     ap.add_argument("--record", metavar="SONG", help="write this song's rows and calls into the label file")
     ap.add_argument("--db", type=Path, default=DB, help="the label file (default: eval/shake_labels.json)")
