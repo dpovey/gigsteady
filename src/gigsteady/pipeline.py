@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -42,12 +43,17 @@ class Options:
     fuse_min_gain: float = 0.05
     fuse_contrast: float = 0.4   # moving gate vs local contrast (0 = off): stops haze ghosts, docs/KNOWN-ISSUES.md
     gyro: str = "auto"            # auto | off
+    gyro_cal: str | None = None   # job gyro calibration (gyro/calib.py); batch sets <job>/gyro_cal/<stem>_<hash>.json
     gpu: bool = True
     encoder: str = "prores_videotoolbox"
 
     def key(self) -> str:
-        """Resume key: the options plus the code version (an output from older code is never "done")."""
-        return hashlib.sha1(json.dumps({**asdict(self), "version": __version__}, sort_keys=True).encode()).hexdigest()[:12]
+        """Resume key: the options plus the code version (an output from older code is never "done"). The gyro
+        calibration counts by its content, not its path, so the same job reached by another path still resumes."""
+        d = asdict(self)
+        if d["gyro_cal"] and Path(d["gyro_cal"]).exists():
+            d["gyro_cal"] = hashlib.sha1(Path(d["gyro_cal"]).read_bytes()).hexdigest()
+        return hashlib.sha1(json.dumps({**d, "version": __version__}, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def check_disk(out: Path, n_frames: int, clip) -> None:
@@ -66,9 +72,15 @@ def analyse(src: str, start: int, n: int, opt: Options) -> dict:
     g = io.decode_gray(src, start, n)
     fuse_steps = None
     if opt.mode != "lock" and opt.gyro != "off" and clip.has_rtmd:
+        from .gyro import calib
         from .gyro.fuse import gyro_fuser  # step 6
-        fuse_steps = lambda: gyro_fuser(src, start, n, clip.fps)  # noqa: E731 (only read if track mode is chosen)
-    return analyse_gray(g, clip.width, clip.height, opt, fuse_steps)
+        cal = calib.load(opt.gyro_cal, src)
+        fuse_steps = lambda: gyro_fuser(src, start, n, clip.fps, cal=cal,  # noqa: E731 (track mode only)
+                                        px_4k=3840 / g.shape[2])
+    a = analyse_gray(g, clip.width, clip.height, opt, fuse_steps)
+    if a["mode"] == "track" and clip.has_rtmd and opt.gyro != "off":
+        a["report"].update(held_blur(src, start, n, clip.fps, a, 3840 / g.shape[2]))
+    return a
 
 
 def analyse_gray(g: np.ndarray, width: int, height: int, opt: Options, fuse_steps=None) -> dict:
@@ -77,6 +89,7 @@ def analyse_gray(g: np.ndarray, width: int, height: int, opt: Options, fuse_step
     k = width / g.shape[2]
     scale = width / 3840
     rep: dict = {}
+    picture = None
     mode = opt.mode
     if mode != "track":
         r = analyse_lock(g)
@@ -95,8 +108,34 @@ def analyse_gray(g: np.ndarray, width: int, height: int, opt: Options, fuse_step
                           fuse_steps=fuse_steps() if fuse_steps else None)
         p, good, corr = t.p, t.good, t.corr
         rep.update(t.report)
+        picture = t.picture
     rep.update(mode=mode, matched=round(float(good.mean()), 3), median_corr=round(float(np.median(corr)), 3))
-    return {"p": p, "good": good, "corr": corr, "k": k, "mode": mode, "report": rep}
+    return {"p": p, "good": good, "corr": corr, "k": k, "mode": mode, "report": rep, "picture": picture}
+
+
+BLUR_PX_4K = 8.0   # smear (4K px) that reads as soft at full screen
+
+
+def held_blur(src: str, start: int, n: int, fps, a: dict, px_4k: float) -> dict:
+    """Blur without motion: frames whose picture content is smeared by at least BLUR_PX_4K during the exposure
+    (exposure fraction x its source step) but moves less than half that in the output. Reported, not corrected:
+    it is the "ghosting" of a held close-up (docs/KNOWN-ISSUES.md, 2026-12-06). Uses the rtmd exposure time."""
+    from .gyro import cache
+    from .track import camera_path
+    sp = a.get("picture")
+    try:
+        fr = cache.load(src, start / float(fps) * 1000, (start + n) / float(fps) * 1000)["frames"]
+        exp = float(np.nanmedian(fr[:, 1])) * float(fps) / 1000
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return {}
+    if sp is None or not np.isfinite(exp):
+        return {}
+    pic = camera_path(sp)[:, :2]
+    src_step = np.hypot(*np.diff(pic, axis=0).T) * px_4k
+    out_step = np.hypot(*np.diff(pic + a["p"][:, :2], axis=0).T) * px_4k
+    blur = exp * src_step
+    held = (blur >= BLUR_PX_4K) & (out_step < 0.5 * blur)
+    return {"exposure_frac": round(exp, 3), "held_blur_steps": held.astype(int).tolist()}
 
 
 def make_fuser(mode: str, opt: Options):
@@ -159,6 +198,10 @@ def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options =
     out.parent.mkdir(parents=True, exist_ok=True)
     check_disk(out, n, clip)
     a = analyse(src, start, n, opt)
+    held = a["report"].pop("held_blur_steps", None)
+    if held is not None:  # count over [in, out) only: the handles aren't seen
+        a_, b_ = in_frame - start, out_frame - start
+        a["report"]["held_blur_frames"] = int(sum(held[max(a_ - 1, 0):b_ - 1]))
     zoom = opt.zoom or needed_zoom(a["p"], a["k"], clip.width, clip.height)
     A = output_matrices(a["p"], a["k"], zoom, clip.width, clip.height)
     t1 = time.time()

@@ -27,6 +27,7 @@ class TrackResult:
     path: np.ndarray       # (n, 4) raw camera path
     steps: np.ndarray      # (n, 4) steps used (after filling / gyro fusion)
     report: dict = field(default_factory=dict)
+    picture: np.ndarray | None = None   # (n, 4) picture-only steps, before gyro fusion
 
 
 def picture_steps(g: np.ndarray, min_cc: float = 0.4):
@@ -71,6 +72,7 @@ def analyse_track(g: np.ndarray, k: float, fw: int, fh: int, budget: float = 1.1
     steps: precomputed picture_steps(g) output, to share between several planners."""
     n, ah, aw = g.shape
     sp, good, corr = steps if steps is not None else picture_steps(g)
+    pic = sp.copy()
     sp = sp.copy()
     report: dict = {}
     if fuse_steps is not None:
@@ -85,7 +87,7 @@ def analyse_track(g: np.ndarray, k: float, fw: int, fh: int, budget: float = 1.1
                 break
             eff = 1 + (eff - 1) * 0.9
         report["smoother"] = "l1"
-        return TrackResult(c, good, corr, path, sp, report)
+        return TrackResult(c, good, corr, path, sp, report, pic)
     c = _correction(gauss_smooth(path, sigma), path)
     if budget and zoom(c) > budget:
         lo, hi = 1.0, sigma  # bisect the strongest smoothing that fits the budget
@@ -95,4 +97,4 @@ def analyse_track(g: np.ndarray, k: float, fw: int, fh: int, budget: float = 1.1
         sigma = lo
         c = _correction(gauss_smooth(path, sigma), path)
     report.update(smoother="gauss", sigma=round(float(sigma), 2))
-    return TrackResult(c, good, corr, path, sp, report)
+    return TrackResult(c, good, corr, path, sp, report, pic)

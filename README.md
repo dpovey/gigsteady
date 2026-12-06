@@ -46,6 +46,13 @@ gigsteady review single job_dir --out review/                         # blinded 
 `--handles 25`, `--crop-budget 1.10`, `--smoother l1|gauss`, `--fuse N` / `--fuse 0`, `--no-gyro`, `--cpu`.
 Every output gets a `.json` report (mode, crop, de-blur stats, handles used) and a `.csv` of the per-frame correction.
 
+On Sony gyro footage, `batch` first calibrates the gyro once per camera file from the shots that track well, and
+writes `job_dir/gyro_cal/<file stem>_<hash>.json` (`--gyro-cal` passes one to `stabilise`). A close-up whose picture
+follows a performer instead of the camera is then stabilised on the gyro alone (`"gyro": "gyro-only"` in the report).
+Without it, the shot would hold the performer still and shake the background. Before placing, run
+`gigsteady eval gyro-cross job_dir`. It fails a shot whose background shakes more than it did as shot, or whose
+held content keeps blur its movement no longer explains ("ghosting"); see `docs/KNOWN-ISSUES.md`.
+
 ## DaVinci Resolve
 
 The `scripts/resolve_*.py` tools run with the system Python against a running Resolve (external scripting set to
