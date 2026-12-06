@@ -138,9 +138,20 @@ def _cdl_key(c) -> tuple | None:
     return tuple(out)
 
 
+_IDENTITY_KEY = ((1.0, 1.0, 1.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (1.0,))
+
+
+def has_cdl(c) -> bool:
+    """A node CDL worth setting: present and not identity. GetCDL on an empty node returns a truthy identity dict, and
+    SetCDL of that identity adds a "Saturation, Hue & Lum Mix" tool the original doesn't have, so check_tools then
+    stops the run (Uptown Funk, 2026-12-06: all five overlays over ungraded V1 cuts)."""
+    return _cdl_key(c) not in (None, _IDENTITY_KEY)
+
+
 def cdl_diff(orig, new, nodes: int) -> list[int]:
     """Nodes (1-based) whose CDL differs between orig and new."""
-    return [i for i in range(1, nodes + 1) if _cdl_key(orig.GetCDL(i)) != _cdl_key(new.GetCDL(i))]
+    key = lambda c: _cdl_key(c) if has_cdl(c) else None     # noqa: E731  identity and no CDL compare equal
+    return [i for i in range(1, nodes + 1) if key(orig.GetCDL(i)) != key(new.GetCDL(i))]
 
 
 def cdl_matches(orig, new, nodes: int) -> bool:
@@ -223,16 +234,16 @@ def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tup
         check_tools(og, new, n, name, only_node1, "after CopyGrades")
         return lut_how, "unchecked (no GetCDL)"
     cdls = {i: orig.GetCDL(i) for i in range(1, n + 1)}
-    if any(cdls.values()):
+    if any(has_cdl(c) for c in cdls.values()):
         check(callable(getattr(new, "SetCDL", None)), f"{name}: this Resolve has GetCDL but no SetCDL on the overlay")
     for i, c in cdls.items():
-        if c:              # a node with no CDL on the original: nothing to set (a CDL on the new one is a mismatch)
+        if has_cdl(c):     # no CDL, or identity, on the original: nothing to set (a CDL on the new one is a mismatch)
             check(new.SetCDL(cdl_args(i, c)) is not False, f"{name}: SetCDL on node {i} returned False")
     still = cdl_diff(orig, new, n)
     check(not still, f"{name}: CDL read-back differs on nodes {still}: "
                      f"{[orig.GetCDL(i) for i in still]} vs {[new.GetCDL(i) for i in still]}")
     check_tools(og, new, n, name, only_node1, "after CopyGrades and SetCDL")
-    return lut_how, "SetCDL" if any(cdls.values()) else "none"
+    return lut_how, "SetCDL" if any(has_cdl(c) for c in cdls.values()) else "none"
 
 
 def check_tools(og, new, n: int, name: str, only_node1: bool, when: str) -> None:

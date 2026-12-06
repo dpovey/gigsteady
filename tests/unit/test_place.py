@@ -107,8 +107,33 @@ def test_cdl_is_set_even_when_copygrades_carried_it():
     o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}, {"lut": "", "cdl": None},
                          {"lut": "", "cdl": dict(IDENTITY)}])
     assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "SetCDL")
-    assert [c["NodeIndex"] for c in w.setcdl_calls] == ["1", "3"]       # the no-CDL node is left alone
+    assert [c["NodeIndex"] for c in w.setcdl_calls] == ["1"]       # the no-CDL and identity nodes are left alone
     assert n.GetCDL(2) is None
+
+
+def test_identity_cdl_on_an_ungraded_original_is_not_set():
+    """Uptown Funk, 2026-12-06: GetCDL on an empty node returns a truthy identity dict; setting it added a "Saturation,
+    Hue & Lum Mix" tool the original lacks, and check_tools stopped the run on all five overlays over ungraded cuts."""
+    w = World(copy_cdl=True, setcdl_adds_tool=True)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(IDENTITY), "tools": []}], _fresh())
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "none")
+    assert w.setcdl_calls == [] and n.GetNodeGraph().GetToolsInNode(1) == []
+
+
+def test_identity_on_one_side_and_none_on_the_other_compare_equal():
+    w = World(copy_cdl=False)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(IDENTITY)}], [{"lut": "", "cdl": None}])
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "none")
+
+
+def test_a_real_cdl_still_set_when_setcdl_adds_the_tool_on_both():
+    w = World(copy_cdl=False, setcdl_adds_tool=True)
+    tl = w.timeline("T")
+    o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Saturation, Hue & Lum Mix"]}], _fresh())
+    assert place.copy_grade(o, n, "s", log=lambda *a: None) == ("CopyGrades", "SetCDL")
+    assert n.GetCDL(1)["Slope"] == GRADED["Slope"]
 
 
 def test_overlay_with_extra_nodes_takes_the_original_structure():
@@ -173,8 +198,8 @@ def test_track_mode_places_records_and_diffs(tmp_path):
     assert [(i.GetStart(), i.GetEnd(), i.GetLeftOffset()) for i in v2] == [(1000, 1100, 25), (2000, 2100, 25), (3000, 3100, 0)]
     assert st["created"]["items"] == [v2[0].GetUniqueId(), v2[1].GetUniqueId()]
     # CDLs: every grade goes through CopyGrades, then SetCDL from GetCDL
-    assert [p["cdl_how"] for p in st["placed"]] == ["SetCDL", "SetCDL"]
-    assert st["cdl_set"] == 2 and "cdl_set=2" in tp.summary()
+    assert [p["cdl_how"] for p in st["placed"]] == ["none", "SetCDL"]     # the plain cut's identity CDL isn't set
+    assert st["cdl_set"] == 1 and "cdl_set=1" in tp.summary()          # only the graded cut
     assert v2[1].GetCDL(2)["Saturation"] == 0.9 and v2[0].GetCDL(2) is None
     assert v2[0].GetColorGroup().GetName() == "CAM A"
     # crop match on V1 took the overlay's crop, and the diff called it expected
@@ -298,7 +323,7 @@ def test_duplicate_mode_places_on_a_new_v2_and_undo_deletes_it(tmp_path):
     assert dup is not None and w.project.current is tl and tl.GetTrackCount("video") == 3
     assert dup.GetTrackCount("video") == 4 and dup.GetTrackName("video", 2) == "gigsteady"
     assert [(i.GetStart(), i.GetEnd()) for i in dup.GetItemListInTrack("video", 2)] == [(1000, 1100), (2000, 2100)]
-    assert [p["cdl_how"] for p in st["placed"]] == ["SetCDL", "SetCDL"]
+    assert [p["cdl_how"] for p in st["placed"]] == ["none", "SetCDL"]     # the plain cut's identity CDL isn't set
     assert st["crop_matched"][0]["result"] == "matched"
     assert its["next"].GetProperty("ZoomX") == 1.0                  # the master's item is untouched
     assert tl.GetCurrentTimecode() == "01:02:03:04"
@@ -314,7 +339,7 @@ def test_copygrades_drops_the_lut_then_setlut_fallback_fixes_it():
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "Show/a_c001.cube", "cdl": dict(IDENTITY)}, {"lut": "", "cdl": None}])
     logs = []
-    assert place.copy_grade(o, n, "s", log=logs.append) == ("SetLUT fallback", "SetCDL")
+    assert place.copy_grade(o, n, "s", log=logs.append) == ("SetLUT fallback", "none")      # identity CDL: not set
     assert w.setlut_calls == [(1, "Show/a_c001.cube")]               # only the node that differed
     assert n.GetNodeGraph().GetLUT(1) == "Show/a_c001.cube" and "nodes [1]" in logs[0]
 
