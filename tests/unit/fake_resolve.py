@@ -1,7 +1,7 @@
 """A small in-memory stand-in for the parts of the DaVinci Resolve scripting API that gigsteady.resolve.place calls.
 
 Behaviour knobs model what Resolve was seen to do: `copy_cdl=False` makes CopyGrades leave the CDL behind,
-`setcdl_works=False` makes SetCDL a no-op, `copy_tools=False` makes
+`setcdl_works=False` makes SetCDL a no-op, `setcdl_adds_tool=True` makes SetCDL add the "Saturation, Hue & Lum Mix" tool (as Resolve 21.2 does), `copy_tools=False` makes
 CopyGrades leave node tools behind, `copygrades_returns=False` makes it report failure, `with_cdl_api=False` removes GetCDL/SetCDL (older Resolve), `copy_lut=False` makes CopyGrades leave
 the LUTs behind, `setlut_works=False` makes NodeGraph.SetLUT a no-op. Item and
 timeline ids are counters, so tests can assert exactly which items a step touched.
@@ -177,6 +177,9 @@ class TimelineItem:
         if self.w.setcdl_works:
             self.nodes[int(a["NodeIndex"]) - 1]["cdl"] = {
                 "Slope": a["Slope"], "Offset": a["Offset"], "Power": a["Power"], "Saturation": float(a["Saturation"])}
+            if self.w.setcdl_adds_tool:      # Resolve 21.2: SetCDL adds this tool to the node, even for an identity CDL
+                node = self.nodes[int(a["NodeIndex"]) - 1]
+                node["tools"] = sorted(set(node.get("tools", [])) | {"Saturation, Hue & Lum Mix"})
         return self.w.setcdl_works
 
 
@@ -428,12 +431,13 @@ class World:
 
     def __init__(self, copy_cdl=True, setcdl_works=True, with_cdl_api=True, copy_lut=True, setlut_works=True,
                  multicam_copies_nothing=False, grab_fails=0, drx_works=True, unsettled=0, copy_tools=True,
-                 copygrades_returns=True):
+                 copygrades_returns=True, setcdl_adds_tool=False):
         self.copy_cdl, self.setcdl_works, self.with_cdl_api = copy_cdl, setcdl_works, with_cdl_api
         self.copy_lut, self.setlut_works = copy_lut, setlut_works
         self.multicam_copies_nothing, self.grab_fails, self.drx_works = multicam_copies_nothing, grab_fails, drx_works
         self.unsettled = unsettled
         self.copy_tools, self.copygrades_returns = copy_tools, copygrades_returns
+        self.setcdl_adds_tool = setcdl_adds_tool
         self.setcdl_calls, self.setlut_calls, self.imports = [], [], []
         self.drx_applied, self.grabs, self.appended, self.deleted_stills = [], [], [], 0
         self.page = "edit"
