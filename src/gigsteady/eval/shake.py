@@ -1,9 +1,11 @@
 """Shake per cut, measured on the camera source before any render, and the stabilise / leave rule checked against
 the editor's calls.
 
-The camera path is gigsteady's raw track-mode path (picture steps fused with the recorded gyro, as the stabiliser
-sees it), analysed with HANDLES frames each side; the metrics cover [in, out) only. Units are px at 4K (3840 wide),
-multiplied by the editor's zoom on the cut, because a 1.5x crop shows shake 1.5x larger.
+The camera path is gigsteady's raw track-mode path (picture steps fused with the recorded gyro, on the shot's own
+gyro calibration only: this runs before a batch, so there is no job calibration (gyro/calib.py) yet, and a
+close-up whose own fit is under R2 0.8 is measured on the picture alone, which may follow the performer), analysed
+with HANDLES frames each side; the metrics cover [in, out) only. Units are px at 4K (3840 wide), multiplied by the
+editor's zoom on the cut, because a 1.5x crop shows shake 1.5x larger.
 
   jitter_rms    translation and rotation-at-corner residual after a sigma-2 frame Gaussian: the fast buzz
   jitter_p95    95th percentile of the same residual's magnitude

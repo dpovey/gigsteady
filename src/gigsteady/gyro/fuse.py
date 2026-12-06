@@ -5,7 +5,14 @@
 2. Calibrate per shot against the picture: search the gyro/video time offset (+-80 ms, 2 ms steps) and fit
    picture step (dx, dy, rot) ~ [gyro angles, IBIS shift/roll change] @ M + b by least squares on confidently
    matched steps (correlation >= 0.6). M absorbs axis orientation, focal length and pixel pitch. IBIS is essential
-   on IBIS-on footage: gyro alone explained R2 0.50/0.34 of dx/dy, gyro + IBIS 0.90/0.85. R2 < 0.5: not used.
+   on IBIS-on footage: gyro alone explained R2 0.50/0.34 of dx/dy, gyro + IBIS 0.90/0.85. A shot's own fit is
+   trusted at R2 >= 0.8 (R2_OWN). Below that, a job calibration of the same camera file (calib.py) is used when
+   there is one; with none, the gyro is not used.
+   With the job calibration, the picture is checked against the camera: when picture steps differ from the gyro's by
+   more than DISAGREE_4K px (95th percentile), the picture is following a performer (a close-up), and the path is
+   the gyro's alone ("gyro-only"). Fusing would take the slow part from the performer and the fast part from the
+   camera and track neither (WYWY A_rec109474, own R2 0.64); the picture alone pins the performer and moves the
+   background (A_rec107240). docs/KNOWN-ISSUES.md, 2026-12-06.
 3. Complementary filter on the cumulative path: the picture keeps the slow part (real image motion, parallax, gyro
    drift), the gyro the fast part (exact at high frequency, blind to light), crossover 4 frames. Steps the picture
    couldn't match (strobe, blackout, light jump) come from the gyro.
@@ -15,6 +22,10 @@ from fractions import Fraction
 import numpy as np
 
 from . import cache
+
+R2_OWN = 0.8          # a shot's own calibration is trusted at or above this
+DISAGREE_4K = 20.0    # picture vs gyro step disagreement (95th percentile, 4K px) that means "following a performer"
+OWN_REL = 0.5         # with the shot's own calibration, the disagreement must also exceed this share of its motion
 
 
 def interval_angles(t: np.ndarray, g: np.ndarray, edges: np.ndarray) -> np.ndarray:
@@ -71,8 +82,9 @@ def window(src: str, start: int, n: int, fps: Fraction):
     return t, g, dI, (start + np.arange(n)) / fpsf
 
 
-def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4.0):
-    """A fuse_steps callable for track.analyse_track."""
+def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4.0, cal=None, px_4k: float = 4.0):
+    """A fuse_steps callable for track.analyse_track. cal: the job calibration for this file (calib.load: M and
+    offset), or None. px_4k: 4K px per analysis px (analysis is 960 wide)."""
 
     def fuse(steps: np.ndarray, corr: np.ndarray):
         rep = {"gyro": "none"}
@@ -88,12 +100,32 @@ def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4
         if ok.sum() < 20:
             return steps, {**rep, "gyro": "too few picture matches to calibrate"}
         r2, off, M = calibrate(t, g, frame_t, dI, Y, ok)
-        rep.update({"gyro": "used" if r2 >= 0.5 else "rejected", "r2": round(float(r2), 3),
-                    "offset_ms": round(float(off) * 1000, 1)})
-        if r2 < 0.5:
-            return steps, rep
-        X = interval_angles(t, g, frame_t + off)
-        G = np.column_stack([X, *extra, np.ones(len(X))]) @ M
+        rep.update({"r2": round(float(r2), 3), "offset_ms": round(float(off) * 1000, 1)})
+        if r2 >= R2_OWN:
+            X = interval_angles(t, g, frame_t + off)
+            G = np.column_stack([X, *extra, np.ones(len(X))]) @ M
+            rep["gyro_cal"] = "shot"
+        elif cal is not None and cal.M.shape[0] == 3 + (3 if dI is not None else 0):
+            from .calib import fixed_offset
+            off, G, r2j = fixed_offset(t, g, frame_t, dI, cal.M, Y, ok, centre=cal.offset)
+            rep.update({"gyro_cal": "job", "r2_job": round(float(r2j), 3), "offset_ms": round(float(off) * 1000, 1)})
+        elif cal is not None:
+            return steps, {**rep, "gyro": "rejected", "gyro_cal": "mismatch: IBIS data differs from the job's"}
+        else:
+            return steps, {**rep, "gyro": "rejected"}
+        err = np.hypot(*(Y[ok, :2] - G[ok, :2]).T) * px_4k
+        rep["disagree_p95_4k"] = round(float(np.percentile(err, 95)), 1)
+        out = steps.copy()
+        # with a good own fit, a big absolute error can be the fit's share of a fast pan; it counts only when it is
+        # also large against the motion itself (a performer over part of the shot)
+        move = float(np.percentile(np.hypot(*Y[ok, :2].T), 95)) * px_4k
+        follows = rep["disagree_p95_4k"] > DISAGREE_4K and (rep["gyro_cal"] == "job"
+                                                            or rep["disagree_p95_4k"] > OWN_REL * move)
+        if follows:
+            out[1:, :3] = G
+            out[1:, 3] = 1.0   # no scale from the picture either: a performer leaning in isn't a camera move
+            rep["gyro"] = "gyro-only"
+            return out, rep
         V = Y.copy()
         V[~ok] = G[~ok]
         pv, pg = np.cumsum(V, 0), np.cumsum(G, 0)
@@ -102,8 +134,8 @@ def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4
         lp = lambda p: np.column_stack([np.convolve(np.pad(p[:, i], len(k) // 2, mode="edge"), k, "valid")  # noqa: E731
                                         for i in range(p.shape[1])])
         fused = lp(pv) + (pg - lp(pg))
-        out = steps.copy()
         out[1:, :3] = np.diff(np.vstack([[0, 0, 0], fused]), axis=0)
+        rep["gyro"] = "used"
         rep["gyro_filled_steps"] = int((~ok).sum())
         return out, rep
 

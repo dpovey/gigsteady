@@ -15,6 +15,7 @@ def add_shot_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--fuse-denoise", type=float, default=0.0, help="0 = deblur only; up to 1 = temporal denoise")
     p.add_argument("--fuse-contrast", type=float, default=0.4, help="de-blur moving gate vs local contrast (0 = off)")
     p.add_argument("--no-gyro", action="store_true", help="ignore recorded gyro")
+    p.add_argument("--gyro-cal", help="job gyro calibration JSON (batch writes <job>/gyro_cal/<file stem>_<hash>.json)")
     p.add_argument("--cpu", action="store_true", help="don't use the GPU")
 
 
@@ -25,6 +26,7 @@ def option_args(o) -> list[str]:
     out += ["--zoom", str(o.zoom)] if o.zoom else []
     out += ["--fuse", str(o.fuse)] if o.fuse is not None else []
     out += ["--no-gyro"] if o.gyro == "off" else []
+    out += ["--gyro-cal", o.gyro_cal] if o.gyro_cal else []
     out += ["--cpu"] if not o.gpu else []
     return out
 
@@ -32,7 +34,7 @@ def option_args(o) -> list[str]:
 def options(a):
     from .pipeline import Options
     return Options(mode=a.mode, handles=a.handles, crop_budget=a.crop_budget, smoother=a.smoother, zoom=a.zoom,
-                   fuse=a.fuse, fuse_denoise=a.fuse_denoise, fuse_contrast=a.fuse_contrast, gyro="off" if a.no_gyro else "auto", gpu=not a.cpu)
+                   fuse=a.fuse, fuse_denoise=a.fuse_denoise, fuse_contrast=a.fuse_contrast, gyro="off" if a.no_gyro else "auto", gyro_cal=a.gyro_cal, gpu=not a.cpu)
 
 
 def review_cmd(a) -> int:
@@ -95,8 +97,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("eval", help="independent checks: gyro-truth <clip> <start:n>... | boundaries <render> "
                                     "--record-in N --overlays manifest.json | overlays <job> [--state place_state.json] "
                                     "[--grade-render <render> --record-in N --apply-list <list>] | shake <shots.json> "
-                                    "[--labels <calls>] [--record SONG] | shake --summary")
-    p.add_argument("what", choices=["gyro-truth", "boundaries", "overlays", "shake"])
+                                    "[--labels <calls>] [--record SONG] | shake --summary | gyro-cross <job>")
+    p.add_argument("what", choices=["gyro-truth", "boundaries", "overlays", "shake", "gyro-cross"])
     p.add_argument("rest", nargs=argparse.REMAINDER)
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["analyse-frames"]:  # its own flags (argparse REMAINDER can't take leading --options)
@@ -118,6 +120,9 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "eval" and a.what == "boundaries":
         from .eval import boundaries
         return boundaries.main(a.rest)
+    elif a.cmd == "eval" and a.what == "gyro-cross":
+        from .eval import gyro_cross
+        return gyro_cross.main(a.rest)
     elif a.cmd == "eval" and a.what == "overlays":
         from .eval import overlays
         return overlays.main(a.rest)
