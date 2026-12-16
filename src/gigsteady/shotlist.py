@@ -17,6 +17,12 @@ name, angle, multicam_frame, zoom_x, dynamic_zoom), and the FCPXML may be older.
   "rip"; the placer then takes the DI-interpretation route for it.
 
 Through-edits follow rule (a) in gigsteady.edits, as in shots_from_fcpxml.py.
+
+Item range: a cut list clipped to the song's In/Out gives the first and last items a clipped record_in/record_out
+and carries the whole item as item_start/item_end. A shot covers the whole item (its record range and source frames),
+so the last overlay reaches the end of its V1 item and the placer finds that item; the multicam frame, given at
+record_in, is moved back to item_start. When no single source file covers an item past the song's Out, the shot stops at
+the Out, and the placer matches the item by its start.
 """
 from __future__ import annotations
 
@@ -91,6 +97,15 @@ def angle_source(P: Project, mc: dict, angle: str, mt: int, n: int) -> tuple[str
     raise ValueError(f"{angle} multicam frame {mt}: a gap in the angle")
 
 
+def _covered(P: Project, name: str, ang: str, r: dict, a: int, b: int) -> bool:
+    """Does one source file cover an item's whole range [a, b)?"""
+    try:
+        angle_source(P, _multicam(P, name)[1], ang, int(r["multicam_frame"]) - (int(r["record_in"]) - a), b - a)
+    except (KeyError, ValueError):
+        return False
+    return True
+
+
 def fcpxml_multicam_frame(P: Project, record_in: int, record_out: int) -> tuple[str, int] | None:
     """(angle, multicam frame) of the FCPXML's main-lane item with exactly this record range, or None."""
     for it in P.items:
@@ -128,17 +143,24 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
         name = r.get("name") or ""
         rip = is_rip(name) or is_rip(r.get("angle") or "")
         ang = angle_of(r.get("angle") or name) if r.get("angle") else angle_of(name)
-        a, b = int(r["record_in"]), int(r["record_out"])
+        a, b = int(r.get("item_start", r["record_in"])), int(r.get("item_end", r["record_out"]))
+        full_b = b
+        if b > int(r["record_out"]) and not rip and not _covered(P, name, ang, r, a, b):
+            b = int(r["record_out"])
         n = b - a
         zoom = float(r.get("zoom_x") or 1.0)
         base = {"name": f"{tag(ang)}_rec{a}", "record_start": a, "record_end": b, "track": 1,
                 "item_id": r.get("id"), "angle": ang, "zoom_x": zoom,
                 "item_transform": {"zoom": [zoom, zoom]} if zoom != 1.0 else {}}
+        if b != full_b:
+            base["item_end"] = full_b       # the timeline item runs on past the shot
         src = src_in = None
         selected = ang in angles
         try:
             if rip:
-                f = Path(rip_files[a]) if a in rip_files else find_rip_file(name, rip_dirs)
+                ri = int(r["record_in"])          # --rip-files is keyed by record_in (clipped or not)
+                f = Path(rip_files[ri]) if ri in rip_files else Path(rip_files[a]) if a in rip_files else \
+                    find_rip_file(name, rip_dirs)
                 got = frame_count(str(f))
                 extra = got - n
                 if extra < 0 or extra % 2:
@@ -152,12 +174,12 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
                         "rip_handle": h, "angle_transform": {}}
             else:
                 _, mc = _multicam(P, name)
-                mt = int(r["multicam_frame"])
+                mt = int(r["multicam_frame"]) - (int(r["record_in"]) - a)   # given at record_in
                 src, src_in, tr = angle_source(P, mc, ang, mt, n)
                 shot = {**base, "src": src, "in": src_in, "out": src_in + n, "kind": "multicam",
                         "angle_transform": tr}
                 c = checks.setdefault(ang, {"checked": 0, "offsets": {}, "changed_since_export": []})
-                fx = fcpxml_multicam_frame(P, a, b)
+                fx = fcpxml_multicam_frame(P, a, full_b)
                 if not selected:
                     pass        # seen for through-edits only; its offset doesn't gate the run
                 elif fx and fx[0] == ang:

@@ -35,6 +35,7 @@ class Options:
     handles: int = 25
     crop_budget: float = 1.10     # track mode (0 = no limit)
     smoother: str = "l1"          # l1 | gauss
+    track_region: str = "whole"   # whole | edges: what track mode matches on (track.analyse_track)
     zoom: float | None = None     # force the output zoom
     fuse: int | None = None       # None = auto (4 in lock mode, off in track), 0 = off
     fuse_sharp: float = 8.0
@@ -51,6 +52,8 @@ class Options:
         """Resume key: the options plus the code version (an output from older code is never "done"). The gyro
         calibration counts by its content, not its path, so the same job reached by another path still resumes."""
         d = asdict(self)
+        if d["track_region"] == "whole":   # the default leaves the key as it was, so existing jobs still resume
+            del d["track_region"]
         if d["gyro_cal"] and Path(d["gyro_cal"]).exists():
             d["gyro_cal"] = hashlib.sha1(Path(d["gyro_cal"]).read_bytes()).hexdigest()
         return hashlib.sha1(json.dumps({**d, "version": __version__}, sort_keys=True).encode()).hexdigest()[:12]
@@ -104,10 +107,12 @@ def analyse_gray(g: np.ndarray, width: int, height: int, opt: Options, fuse_step
             mode = "lock"
             p, good, corr = r.p, r.good, r.corr
     if mode == "track":
-        t = analyse_track(g, k, width, height, budget=opt.crop_budget, smoother=opt.smoother,
+        t = analyse_track(g, k, width, height, budget=opt.crop_budget, smoother=opt.smoother, region=opt.track_region,
                           fuse_steps=fuse_steps() if fuse_steps else None)
         p, good, corr = t.p, t.good, t.corr
         rep.update(t.report)
+        if opt.track_region != "whole":
+            rep["track_region"] = opt.track_region
         picture = t.picture
     rep.update(mode=mode, matched=round(float(good.mean()), 3), median_corr=round(float(np.median(corr)), 3))
     return {"p": p, "good": good, "corr": corr, "k": k, "mode": mode, "report": rep, "picture": picture}

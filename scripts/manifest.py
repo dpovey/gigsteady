@@ -8,12 +8,16 @@ a part marked "place": "editor" (Dynamic Zoom) gets status "editor" and is left 
 With --items (the selection's every-item list, from shots_from_fcpxml.py), also writes crop_matches.json: unstabilised
 items that show the same picture as an overlay across a through-edit, with the Zoom factor that matches its crop
 (gigsteady.edits.crop_matches; resolve_place.py applies it).
+"gyro" is true only when the gyro shaped the path; "gyro_status" says how, or why not (gigsteady.gyro.status).
 """
 import csv
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from gigsteady.gyro.status import gyro_fields  # noqa: E402
 
 job = Path(sys.argv[1])
 items_p = Path(sys.argv[sys.argv.index("--items") + 1]) if "--items" in sys.argv else None
@@ -40,7 +44,7 @@ for name, s in shots.items():
            "handle_in": r["handle_in"], "handle_out": r["handle_out"],
            "place_start": r["handle_in"], "place_end": r["handle_in"] + n,
            "mode": r["mode"], "stab_zoom": r["zoom"], "lock_rejected": r.get("lock_rejected"),
-           "fused_frames": fz.get("fused"), "gyro": bool(r.get("gyro")),
+           "fused_frames": fz.get("fused"), **gyro_fields(r),
            "codec": f"{probe['codec_name']} {probe.get('profile')} {probe['pix_fmt']} {probe['width']}x{probe['height']}",
            "options_key": r["options_key"], "version": r["version"]}
     if frames != r["handle_in"] + n + r["handle_out"]:
@@ -55,7 +59,6 @@ for name, s in shots.items():
                          part_of=name, editor_why=pt.get("why"),
                          status=row["status"] if row["status"] != "ok" or pt.get("place") != "editor" else "editor"))
 if items_p:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
     from gigsteady.edits import crop_matches, item_from_dict  # noqa: E402
     items = [item_from_dict(i) for i in json.loads(items_p.read_text())]
     cm = crop_matches(list(shots.values()), items)

@@ -53,6 +53,7 @@ def test_shot_zoom():
     # what `gigsteady shots` and the FCPXML reader write
     assert S.shot_zoom({"zoom_x": 1.5, "item_transform": {"zoom": [1.5, 1.5]}}) == 1.5
     assert S.shot_zoom({"zoom_x": 1.5, "item_transform": {}}) == 1.5
+    assert S.shot_zoom({"parts": [{"item_transform": {"zoom": [1.5, 1.5]}}]}) == 1.5
 
 
 def test_read_labels(tmp_path):

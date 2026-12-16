@@ -7,6 +7,7 @@ from test_fcpxml import XML
 
 from gigsteady import shotlist
 from gigsteady.resolve.fcpxml import Project
+from gigsteady.resolve.names import item_keys
 
 ANGLES = ("Desk", "Pit")
 
@@ -132,3 +133,24 @@ def test_drop_frame_timecode_is_refused():
     import pytest
     with pytest.raises(ValueError, match="drop-frame"):
         shotlist.tc_frames("01:00:00;02", 30)
+
+
+def test_a_clipped_item_is_a_shot_of_the_whole_item(tmp_path):
+    """A cut list clipped to the song's In/Out: the shot takes item_start/item_end, and the multicam frame (given at
+    record_in) moves back to item_start."""
+    cut = _cut(_row(79530, 79550, "Pit", 40),
+               _row(79552, 79556, "Pit", 102, item_start=79550, item_end=79560))   # clipped at both ends
+    res = _build(tmp_path, cut)
+    assert res.problems == []
+    s = res.shots[-1]
+    assert (s["name"], s["record_start"], s["record_end"], s["in"], s["out"]) == ("Pit_rec79550", 79550, 79560, 105, 115)
+    unclipped = _build(tmp_path, _cut(_row(79530, 79550, "Pit", 40), _row(79550, 79560, "Pit", 100))).shots[-1]
+    assert (unclipped["in"], unclipped["out"]) == (s["in"], s["out"])
+
+
+def test_an_item_no_single_file_covers_past_the_out_stops_at_the_out(tmp_path):
+    cut = _cut(_row(79530, 79550, "Pit", 40), _row(79550, 79560, "Pit", 100, item_start=79550, item_end=179560))
+    res = _build(tmp_path, cut)
+    s = res.shots[-1]
+    assert res.problems == [] and (s["record_start"], s["record_end"], s["in"], s["out"]) == (79550, 79560, 105, 115)
+    assert s["item_end"] == 179560 and item_keys([s])[1] == {(79550, 179560): s["name"]}

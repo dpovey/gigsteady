@@ -132,6 +132,31 @@ again (held-blur frames 18% → 1% on A_rec107240), so the QC gate on `held_blur
 The calibration pass decodes every shot once more. The WYWY analysis batch took 842 s for 6 shots at
 `--jobs 3`, against about 60 s analysis per shot before, measured while other jobs shared the CPU.
 
+## Track mode follows a close subject on cameras without gyro; the shake metric read planned eases as jitter (found 2026-12-11)
+
+**What:** on one 2026 job (gigsteady 0.1.4, 20 outputs, 18 photo pit shots on a camera with no gyro), every output
+improved, but three pit close-ups kept 5.3-5.4 px of `jitter_rms` against 0.97-2.9 px for the others.
+
+**Cause, part 1 (the measure):** `jitter_rms` is the path minus a sigma-2 Gaussian, which also reads curvature. The L1
+planner makes constant-acceleration eases in and out of a move, and the Gaussian reads 1 px/frame^2 as 2 px of jitter.
+On the three shots the planned path itself scored 2.6-4.4 px Gaussian but 1.1-1.3 px through a local quadratic fit
+(`jitter_hf`), and 0.02-0.3 px on two well-gained shots. Part of the "weak gain" was the instrument.
+
+**Cause, part 2 (the tracker):** track mode matches the textured 40% of the whole frame, which on a close-up is the
+performer. On the residual check (`gigsteady eval shake --job`), the whole frame and a ring along the edges disagree
+by 4.8-11.9 px at shake frequencies on the three shots' source (under 2 px on the well-gained ones). The correction
+follows the subject, and the edges keep shaking: judged on the edges, 14.4 -> 8.4, 10.6 -> 8.4 ("no gain") and
+10.1 -> 4.6 px `jitter_hf`, where the whole frame reads 8.9 -> 2.8, 10.1 -> 4.4 and 11.4 -> 4.1. The disagreement is
+performer motion or the parallax of a close subject against the stage; the picture alone can't tell which.
+
+**What changed:** `jitter_hf` beside `jitter_rms` (the stabilise rule still uses `jitter_rms`, on which the labels
+rest), and the residual check, which judges a shot on its edges when the two disagree by 2 px or more.
+`--track-region edges` makes track mode match only the edge ring. On the three shots, planning on the edges was
+predicted (from the analysis, not rendered) to hold the edges to 0.2-0.6 px `jitter_hf`, with the subject then moving
+as shot by 3.6-7.4 px. It is opt-in: whether a held background with a moving performer looks better than the reverse
+needs the editor's A/B on these shots. With Sony gyro, the 0.1.4 gyro-only route already handles close-ups. The batch gyro
+calibration still fits whole-frame steps.
+
 ## Path CSV columns `dx_4k`/`dy_4k` are source px, not 4K px (found 2026-12-06, pre-existing)
 
 `pipeline.path_csv` writes the correction times width/960, so on a 1920-wide source the "4K" columns are HD px.

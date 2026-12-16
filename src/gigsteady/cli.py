@@ -10,6 +10,9 @@ def add_shot_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--mode", choices=["auto", "lock", "track"], default="auto")
     p.add_argument("--crop-budget", type=float, default=1.10, help="track mode: max crop (0 = no limit; uses the gauss smoother)")
     p.add_argument("--smoother", choices=["l1", "gauss"], default="l1")
+    p.add_argument("--track-region", choices=["whole", "edges"], default="whole",
+                   help="track mode: match the whole frame, or only a ring along its edges (holds a close-up on the "
+                        "background, the performer moving as shot; see `eval shake --job`)")
     p.add_argument("--zoom", type=float, help="force the output zoom")
     p.add_argument("--fuse", type=int, help="vibration de-blur radius (default: 4 in lock mode, off in track; 0 = off)")
     p.add_argument("--fuse-denoise", type=float, default=0.0, help="0 = deblur only; up to 1 = temporal denoise")
@@ -22,6 +25,7 @@ def add_shot_options(p: argparse.ArgumentParser) -> None:
 def option_args(o) -> list[str]:
     """Options -> command-line flags (everything but handles), for batch sub-processes."""
     out = ["--mode", o.mode, "--crop-budget", str(o.crop_budget), "--smoother", o.smoother,
+           "--track-region", o.track_region,
            "--fuse-denoise", str(o.fuse_denoise), "--fuse-contrast", str(o.fuse_contrast)]
     out += ["--zoom", str(o.zoom)] if o.zoom else []
     out += ["--fuse", str(o.fuse)] if o.fuse is not None else []
@@ -33,8 +37,8 @@ def option_args(o) -> list[str]:
 
 def options(a):
     from .pipeline import Options
-    return Options(mode=a.mode, handles=a.handles, crop_budget=a.crop_budget, smoother=a.smoother, zoom=a.zoom,
-                   fuse=a.fuse, fuse_denoise=a.fuse_denoise, fuse_contrast=a.fuse_contrast, gyro="off" if a.no_gyro else "auto", gyro_cal=a.gyro_cal, gpu=not a.cpu)
+    return Options(mode=a.mode, handles=a.handles, crop_budget=a.crop_budget, smoother=a.smoother,
+                   track_region=a.track_region, zoom=a.zoom, fuse=a.fuse, fuse_denoise=a.fuse_denoise, fuse_contrast=a.fuse_contrast, gyro="off" if a.no_gyro else "auto", gyro_cal=a.gyro_cal, gpu=not a.cpu)
 
 
 def review_cmd(a) -> int:
@@ -76,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job", type=Path, help="job directory")
     p.add_argument("--jobs", type=int, default=3)
     p.add_argument("--no-render", action="store_true")
+    p.add_argument("--gyro-cal-from", type=Path, help="an earlier job of the same song: reuse its gyro_cal/ "
+                                                      "calibrations, per camera file")
     add_shot_options(p)
     p = sub.add_parser("review", help="blinded review page: single <job> | ab <shots.json> --side v=dir x2 | unblind")
     p.add_argument("kind", choices=["single", "ab", "unblind"])
@@ -97,8 +103,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("eval", help="independent checks: gyro-truth <clip> <start:n>... | boundaries <render> "
                                     "--record-in N --overlays manifest.json | overlays <job> [--state place_state.json] "
                                     "[--grade-render <render> --record-in N --apply-list <list>] | shake <shots.json> "
-                                    "[--labels <calls>] [--record SONG] | shake --summary | gyro-cross <job>")
-    p.add_argument("what", choices=["gyro-truth", "boundaries", "overlays", "shake", "gyro-cross"])
+                                    "[--labels <calls>] [--record SONG] | shake --summary | shake --job <job> | gyro-cross <job> | "
+                                    "handles <job> <new shots.json> | cover <shots.json> <props.json>")
+    p.add_argument("what", choices=["gyro-truth", "boundaries", "overlays", "shake", "gyro-cross", "handles", "cover"])
     p.add_argument("rest", nargs=argparse.REMAINDER)
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["analyse-frames"]:  # its own flags (argparse REMAINDER can't take leading --options)
@@ -123,6 +130,12 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "eval" and a.what == "gyro-cross":
         from .eval import gyro_cross
         return gyro_cross.main(a.rest)
+    elif a.cmd == "eval" and a.what == "handles":
+        from .eval import handles
+        return handles.main(a.rest)
+    elif a.cmd == "eval" and a.what == "cover":
+        from .eval import cover
+        return cover.main(a.rest)
     elif a.cmd == "eval" and a.what == "overlays":
         from .eval import overlays
         return overlays.main(a.rest)
@@ -133,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         return review_cmd(a)
     elif a.cmd == "batch":
         from .batch import run_batch
-        rows = run_batch(a.shots, a.job, options(a), a.jobs, not a.no_render)
+        rows = run_batch(a.shots, a.job, options(a), a.jobs, not a.no_render, a.gyro_cal_from)
         return 0 if all(not r["status"].startswith("failed") for r in rows) else 1
     return 0
 

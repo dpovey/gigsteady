@@ -11,11 +11,16 @@ Gyro calibration (gyro/calib.py): unless the gyro is off, lock mode is forced or
 pass measures each shot's picture steps and gyro fit (cached in <job>/gyro_fits/), pools the well-tracked shots per
 camera file, and writes one <job>/gyro_cal/<file stem>_<hash>.json per camera file (named by its content). Each
 shot runs with its own file's calibration, so a changed calibration re-runs only that camera file's shots.
+gyro_cal_from: an earlier job of the same song (a re-render of a few shots): each camera file with a calibration in
+<that job>/gyro_cal/ uses it, copied into this job, so one or two shots aren't calibrated on their own; the others
+are calibrated here.
 Memory: each job peaks at ~3 GB RSS plus 1-2 GB GPU memory at 4K (SD_unstab_308139: 3.0 GB).
 """
 import csv
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -40,6 +45,12 @@ def load_shots(path: Path) -> list[dict]:
             out.append({"name": s["name"], "src": s["src"], "in": int(s["start"]), "out": int(s["start"]) + int(s["n"]),
                         "handles": s.get("handles", 0)})
     return out
+
+
+def with_source_rows(shots: list[dict], shots_file: Path) -> list[dict]:
+    """The job's shots.json: each shot beside everything else its row said (zoom, record range, item, parts), which
+    manifest.py and eval shake --job read."""
+    return [{**row, **s} for row, s in zip(json.loads(Path(shots_file).read_text()), shots)]
 
 
 def calibrate_job(shots: list[dict], job: Path, opt: Options, jobs: int = 3) -> dict[str, str]:
@@ -115,14 +126,57 @@ def _has_rtmd(src: str) -> bool:
         return False
 
 
-def run_batch(shots_file: Path, job: Path, opt: Options, jobs: int = 3, render: bool = True) -> list[dict]:
+def job_cals(job: Path) -> dict[str, str]:
+    """{source file: calibration file} from an earlier job's gyro_cal/ (one file per camera file, {src: cal}); keys
+    are resolved paths. A job resumed with more shots leaves an older calibration beside the newer: the one its output
+    reports name is taken, and when they don't settle it, that is an error."""
+    used = {Path((json.loads(r.read_text()).get("options") or {}).get("gyro_cal") or "").name
+            for r in (Path(job) / "outputs").glob("*.json")} - {""}
+    files = sorted((Path(job) / "gyro_cal").glob("*.json"))
+    if not files:
+        raise SystemExit(f"{job}: no gyro_cal/*.json to reuse")
+    found: dict[str, list[Path]] = {}
+    for f in files:
+        for src, cal in json.loads(f.read_text()).items():
+            if cal:
+                found.setdefault(os.path.realpath(src), []).append(f)
+    out = {}
+    for src, fs in found.items():
+        fs = [f for f in fs if f.name in used] or fs
+        if len(fs) > 1:
+            raise SystemExit(f"{job}/gyro_cal: {Path(src).name} has two calibrations ({', '.join(f.name for f in fs)}); "
+                             "pass the one to use with --gyro-cal")
+        out[src] = str(fs[0])
+    return out
+
+
+def run_batch(shots_file: Path, job: Path, opt: Options, jobs: int = 3, render: bool = True,
+              gyro_cal_from: Path | None = None) -> list[dict]:
     from .cli import option_args
     shots = load_shots(shots_file)
+    if gyro_cal_from and (opt.gyro_cal or opt.gyro == "off" or opt.mode == "lock"):
+        raise SystemExit("--gyro-cal-from has no effect with --gyro-cal, --no-gyro or --mode lock")
+    reuse = job_cals(gyro_cal_from) if gyro_cal_from else {}      # refusals come before anything is written
     (job / "outputs").mkdir(parents=True, exist_ok=True)
     (job / "logs").mkdir(parents=True, exist_ok=True)
-    if not (job / "shots.json").exists():
-        (job / "shots.json").write_text(json.dumps(shots, indent=1))
-    cals = calibrate_job(shots, job, opt, jobs) if opt.gyro != "off" and opt.mode != "lock" and not opt.gyro_cal else {}
+    sj = job / "shots.json"           # a resume with more or changed shots updates their rows and keeps the others
+    rows = {s["name"]: s for s in json.loads(sj.read_text())} if sj.exists() else {}
+    for s in with_source_rows(shots, shots_file):
+        rows[s["name"]] = {**rows.get(s["name"], {}), **s}
+    sj.write_text(json.dumps(list(rows.values()), indent=1))
+    cals: dict[str, str] = {}
+    if opt.gyro != "off" and opt.mode != "lock" and not opt.gyro_cal:
+        cals = {s["src"]: reuse[os.path.realpath(s["src"])] for s in shots if os.path.realpath(s["src"]) in reuse}
+        for src, f in sorted(cals.items()):
+            kept = job / "gyro_cal" / Path(f).name      # copied, so this job can be the source for the next one
+            kept.parent.mkdir(exist_ok=True)
+            if not kept.exists():
+                shutil.copyfile(f, kept)
+            cals[src] = str(kept)
+            print(f"gyro calibration {Path(src).name}: reused {f}", flush=True)
+        rest = [s for s in shots if s["src"] not in cals]
+        if rest:
+            cals.update(calibrate_job(rest, job, opt, jobs))
 
     def run(s: dict) -> dict:
         out = job / "outputs" / f"{s['name']}.mov"

@@ -281,6 +281,9 @@ class Timeline:
         self.playhead = tc
         return True
 
+    def GetStartFrame(self):
+        return 0
+
     def GetMarkInOut(self):
         return {k: dict(v) for k, v in self.inout.items()}
 

@@ -37,3 +37,17 @@ def shows_angle(item_name: str, angle: str) -> bool:
 
 def tag(angle: str) -> str:
     return TAGS.get(angle, angle.replace(" ", ""))
+
+
+def item_keys(shots: list[dict]) -> tuple[dict, dict]:
+    """({item id: key}, {(record start, end): key}) of the timeline items a shot list covers. The key is the shot's name,
+    or "<name>@<record_start>" for each part of a shot merged across a through-edit."""
+    by_id, by_range = {}, {}
+    for s in shots:
+        for p in s.get("parts") or [s]:
+            key = f"{s['name']}@{p['record_start']}" if s.get("parts") else s["name"]
+            if p.get("item_id"):
+                by_id[p["item_id"]] = key
+            if p.get("record_start") is not None:
+                by_range[(p["record_start"], p.get("item_end", p["record_end"]))] = key
+    return by_id, by_range
