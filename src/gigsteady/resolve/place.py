@@ -342,6 +342,34 @@ def apply_drx(orig, new, path: Path, name: str) -> str:
     return "ApplyGradeFromDRX"
 
 
+def song_out(view: dict | None, start_frame: int, timeline_id: str | None = None) -> int | None:
+    """The song's Out as an exclusive record frame, from a saved view's video Mark Out (frames counted from the
+    timeline's start, inclusive), or None when no Out is marked. Read from the view saved before placing, because
+    AppendToTimeline clears In/Out. timeline_id: use the view only when it was saved from that timeline (in duplicate
+    mode the view is of whatever timeline was current, which may not be the master)."""
+    if timeline_id is not None and (view or {}).get("timeline_id") != timeline_id:
+        return None
+    io = ((view or {}).get("inout") or {}).get("video") or {}
+    return start_frame + int(io["out"]) + 1 if "out" in io else None
+
+
+def find_original(v1: dict, m: dict, out: int | None):
+    """(V1 item under an overlay row, note). The item with the row's record range; else, for a row that ends at or
+    past the song's Out, the one item that starts with it and runs on past the row's end: a last cut whose range was
+    clipped to the Out. The overlay then covers the item up to the row's end, and nothing after the Out is delivered.
+    (None, None) when neither."""
+    rs, re_ = m["record_start"], m["record_end"]
+    it = v1.get((rs, re_))
+    if it is not None:
+        return it, None
+    if out is not None and re_ >= out:
+        hits = [(e, x) for (s, e), x in v1.items() if s == rs and e > re_]
+        if len(hits) == 1:
+            e, x = hits[0]
+            return x, f"V1 item {rs}-{e} runs past the Out ({out}); overlay {rs}-{re_} covers it to {re_}"
+    return None, None
+
+
 def save_view(tl) -> dict:
     return {"timeline": tl.GetName(), "timeline_id": tl.GetUniqueId(), "playhead": tl.GetCurrentTimecode(),
             "inout": tl.GetMarkInOut()}
@@ -367,6 +395,7 @@ class Placement:
     def __init__(self, resolve, job: Path, log=print):
         self.r, self.job, self.log = resolve, Path(job), log
         self.settle, self.sleep = 1.5, time.sleep       # GrabStill's wait for the playhead (DRX route)
+        self.out_timeline = None    # unique id of the timeline whose Mark Out is the song's Out (set by run)
         self.p = resolve.GetProjectManager().GetCurrentProject()
         self.mp = self.p.GetMediaPool()
         self.state_p = self.job / self.STATE
@@ -415,8 +444,11 @@ class Placement:
                    skip_dynamic_zoom: bool = True) -> dict | None:
         """One overlay: append on `track` of the current timeline tl, colour group, grade (copy_grade), transform.
         Returns its placed record (also appended to the state), or None when skipped for Dynamic Zoom."""
-        orig = v1.get((m["record_start"], m["record_end"]))
+        out = song_out(self.state.get("saved_view"), tl.GetStartFrame(), self.out_timeline or "")
+        orig, at_out = find_original(v1, m, out)
         check(orig is not None and shows_angle(orig.GetName(), m["angle"]), f"{m['name']}: original not found on V1")
+        if at_out:
+            self.log(f"{m['name']}: {at_out}")
         props = orig.GetProperty() or {}
         # a merged through-edit assumed no part had Dynamic Zoom; one that has it now would leave a crop jump
         check(not (m.get("part_of") and props.get("DynamicZoomEnabled")),
@@ -476,7 +508,7 @@ class Placement:
         rec = {"name": m["name"], "record_start": m["record_start"], "record_end": m["record_end"],
                "item": it.GetUniqueId(), "cover_extra": round(extra, 4), "group_by": how, "lut_how": lut_how, "cdl_how": cdl_how,
                "editor_zoom": props.get("ZoomX", 1.0), "stab_zoom": m.get("stab_zoom"), "angle_zoom": angle_zoom,
-               "original": orig.GetUniqueId(), "nodes": ng.GetNumNodes(), "grade_route": route,
+               "original": orig.GetUniqueId(), "original_end": orig.GetEnd(), "nodes": ng.GetNumNodes(), "grade_route": route,
                "drx": str(drx) if drx else None, "kind": m.get("kind", "multicam"),
                "lut": ng.GetLUT(1) if ng.GetNumNodes() else None, "group": g.GetName() if g else None, "transform": tr,
                "cdl": it.GetCDL(1) if callable(getattr(it, "GetCDL", None)) and ng.GetNumNodes() else None}
@@ -487,9 +519,10 @@ class Placement:
         self.log(m["name"], "placed", tr, f"LUT by {lut_how}, CDL by {cdl_how}")
         return rec
 
-    def crop_match(self, v1: dict) -> None:
+    def crop_match(self, v1: dict, out: int | None = None) -> None:
         """Rule (b): an unstabilised item showing the same picture across a through-edit takes the overlay's crop,
-        only beside an overlay placed in this run, never on a Dynamic Zoom item (logged for the editor)."""
+        only beside an overlay placed in this run, never on a Dynamic Zoom item (logged for the editor). out: the song's
+        Out (song_out), for a last item whose range was clipped to it."""
         cm_p = self.job / "crop_matches.json"
         placed = {(x["record_start"], x["record_end"]): x for x in self.state["placed"]}
         for c in json.loads(cm_p.read_text()) if cm_p.exists() else []:
@@ -500,7 +533,7 @@ class Placement:
             elif c.get("dynamic_zoom"):
                 rec["result"] = "editor: Dynamic Zoom item, match its crop by hand"
             else:
-                it = v1.get((c["record_start"], c["record_end"]))
+                it, _ = find_original(v1, c, out)
                 check(it is not None and shows_angle(it.GetName(), c["angle"]), f"crop match {c['record_start']}: item not found")
                 check(not it.GetProperty("DynamicZoomEnabled"), f"crop match {c['record_start']}: has Dynamic Zoom")
                 was = {k: it.GetProperty(k) or 1.0 for k in ("ZoomX", "ZoomY")}
@@ -548,6 +581,7 @@ class Placer(Placement):
         check(find_timeline(self.p, self.dup_name) is None, f"timeline {self.dup_name} already exists")
         cur = self.p.GetCurrentTimeline()
         self.state["saved_view"] = save_view(cur)
+        self.out_timeline = master.GetUniqueId()   # the duplicate is a copy of it, so its Out holds
         before = snapshot(master)
 
         # 1. duplicate (make master current first so the duplicate is of it, as shown)
@@ -624,7 +658,7 @@ class Placer(Placement):
         frame = frame_of(dup)
         for m in rows:
             self.place_shot(dup, 2, m, v1, by_path, frame, skip_dynamic_zoom)
-        self.crop_match(v1)
+        self.crop_match(v1, song_out(self.state.get("saved_view"), dup.GetStartFrame(), self.out_timeline or ""))
 
         # 7. master untouched; restore the view
         check(snapshot(master) == before, "master changed")
@@ -827,6 +861,7 @@ class TrackPlacer(Placement):
         busy = occupied(tl, track, [(m["record_start"], m["record_end"]) for m in rows])
         check(not busy, f"track {self.track_name!r} already has items in overlay spans: {busy[:5]}")
         self.state.update(track=track, saved_view=save_view(tl))
+        self.out_timeline = tl.GetUniqueId()
         before = timeline_snapshot(tl)
         self.save()
         try:
@@ -881,7 +916,7 @@ class TrackPlacer(Placement):
         frame = frame_of(tl)
         for m in rows:
             self.place_shot(tl, track, m, v1, by_path, frame, skip_dynamic_zoom)
-        self.crop_match(v1)
+        self.crop_match(v1, song_out(self.state.get("saved_view"), tl.GetStartFrame(), self.out_timeline or ""))
 
     def restore(self) -> None:
         if self.tl is not None and self.state.get("saved_view"):

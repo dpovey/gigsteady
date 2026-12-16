@@ -30,22 +30,57 @@ class TrackResult:
     picture: np.ndarray | None = None   # (n, 4) picture-only steps, before gyro fusion
 
 
-def picture_steps(g: np.ndarray, min_cc: float = 0.4):
-    """Frame-to-frame (dx, dy, rot, scale) steps prev -> cur, unmatched steps filled by interpolation."""
+def picture_steps(g: np.ndarray, min_cc: float = 0.4, region: np.ndarray | None = None):
+    """Frame-to-frame (dx, dy, rot, scale) steps prev -> cur, unmatched steps filled by interpolation.
+    region: optional (h, w) mask at analysis size; matching then uses only the textured part of it (the top 40% of
+    the region's own pixels), e.g. a ring along the frame edges to follow the background instead of a performer."""
+    return region_steps(g, [region], min_cc)[0]
+
+
+def region_steps(g: np.ndarray, regions: list, min_cc: float = 0.4) -> list[tuple]:
+    """picture_steps for several regions (None: the whole frame) in one pass, two prepped frames held at a time."""
+    insides = [None if r is None else r.astype(bool) for r in regions]
+    if any(i is not None and not i.any() for i in insides):
+        raise ValueError("picture_steps: empty region")
     n = len(g)
-    P = np.stack([prep(f) for f in g])
-    steps, corr = [np.eye(2, 3)], [1.0]
-    for a, b in zip(P[:-1], P[1:]):
-        m = (cv2.GaussianBlur(a, (0, 0), 3) > np.percentile(a, 60)).astype(np.uint8)
-        W, cc = ecc(a, b, m, np.eye(2, 3, dtype=np.float32))
-        steps.append(W if W is not None and cc >= min_cc else None)
-        corr.append(cc)
+    if not n:
+        raise ValueError("picture_steps: no frames")
+    steps, corr = [[np.eye(2, 3)] for _ in regions], [[1.0] for _ in regions]
+    a = prep(g[0])
+    for f in g[1:]:
+        b = prep(f)
+        blur = cv2.GaussianBlur(a, (0, 0), 3)
+        for r, inside in enumerate(insides):
+            if inside is None:
+                m = (blur > np.percentile(a, 60)).astype(np.uint8)
+            else:
+                m = ((blur > np.percentile(a[inside], 60)) & inside).astype(np.uint8)
+            W, cc = ecc(a, b, m, np.eye(2, 3, dtype=np.float32))
+            steps[r].append(W if W is not None and cc >= min_cc else None)
+            corr[r].append(cc)
+        a = b
+    return [_filled(s, c, n) for s, c in zip(steps, corr)]
+
+
+def _filled(steps: list, corr: list, n: int) -> tuple:
     sp = np.array([params(W) if W is not None else (np.nan,) * 4 for W in steps])
     good = ~np.isnan(sp[:, 0])
     idx = np.arange(n)
     for k in range(4):
         sp[:, k] = np.interp(idx, idx[good], sp[good, k]) if good.any() else (1.0 if k == 3 else 0.0)
     return sp, good, np.array(corr)
+
+
+EDGE = 0.18   # edge ring width, share of the frame width / height on each side
+
+
+def edge_ring(h: int, w: int, edge: float = EDGE, inset: float = 0.0) -> np.ndarray:
+    """(h, w) uint8 mask of a ring along the frame edges: in a close-up, mostly the stage and set behind the subject.
+    The ring runs from `inset` to `edge` of the width and height in from each side."""
+    m = np.zeros((h, w), np.uint8)
+    m[int(h * inset):h - int(h * inset), int(w * inset):w - int(w * inset)] = 1
+    m[int(h * edge):h - int(h * edge), int(w * edge):w - int(w * edge)] = 0
+    return m
 
 
 def camera_path(sp: np.ndarray) -> np.ndarray:
@@ -66,12 +101,19 @@ def gauss_smooth(path: np.ndarray, sig: float) -> np.ndarray:
 
 
 def analyse_track(g: np.ndarray, k: float, fw: int, fh: int, budget: float = 1.10, smoother: str = "l1",
-                  sigma: float = 10.0, fuse_steps: Callable | None = None, steps=None) -> TrackResult:
+                  sigma: float = 10.0, fuse_steps: Callable | None = None, steps=None,
+                  region: str = "whole") -> TrackResult:
     """g: (n, h, w) uint8 luma at analysis size; k = full width / analysis width.
     fuse_steps(steps, corr_where_good) -> (steps, report), e.g. gyro fusion; optional.
-    steps: precomputed picture_steps(g) output, to share between several planners."""
+    steps: precomputed picture_steps(g) output, to share between several planners.
+    region: "whole" frame, or "edges" (edge_ring): match only the edges, so a close-up is held on the background and
+    the subject moves as shot (see eval/residual.py for when the two disagree)."""
     n, ah, aw = g.shape
-    sp, good, corr = steps if steps is not None else picture_steps(g)
+    if steps is not None and region != "whole":
+        raise ValueError("region applies when analyse_track computes the steps; pass steps from picture_steps(region=...)")
+    if steps is None:
+        steps = picture_steps(g, region=edge_ring(ah, aw) if region == "edges" else None)
+    sp, good, corr = steps
     pic = sp.copy()
     sp = sp.copy()
     report: dict = {}

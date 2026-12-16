@@ -43,11 +43,13 @@ gigsteady review single job_dir --out review/                         # blinded 
 ```
 
 `shots.json` is a list of `{"name", "src", "in", "out"}`. Useful options: `--mode auto|lock|track`,
-`--handles 25`, `--crop-budget 1.10`, `--smoother l1|gauss`, `--fuse N` / `--fuse 0`, `--no-gyro`, `--cpu`.
+`--handles 25`, `--crop-budget 1.10`, `--smoother l1|gauss`, `--track-region whole|edges`, `--fuse N` / `--fuse 0`,
+`--no-gyro`, `--cpu`.
 Every output gets a `.json` report (mode, crop, de-blur stats, handles used) and a `.csv` of the per-frame correction.
 
 On Sony gyro footage, `batch` first calibrates the gyro once per camera file from the shots that track well, and
-writes `job_dir/gyro_cal/<file stem>_<hash>.json` (`--gyro-cal` passes one to `stabilise`). A close-up whose picture
+writes `job_dir/gyro_cal/<file stem>_<hash>.json` (`--gyro-cal` passes one to `stabilise`; `batch --gyro-cal-from
+<earlier job>` reuses an earlier job's calibrations, so a re-render of one or two shots isn't calibrated on them alone). A close-up whose picture
 follows a performer instead of the camera is then stabilised on the gyro alone (`"gyro": "gyro-only"` in the report).
 Without it, the shot would hold the performer still and shake the background. Before placing, run
 `gigsteady eval gyro-cross job_dir`. It fails a shot whose background shakes more than it did as shot, or whose
@@ -59,7 +61,9 @@ The `scripts/resolve_*.py` tools run with the system Python against a running Re
 Local). They read the timeline (`resolve_items.py`, `resolve_export_fcpxml.py`), turn multicam cuts into source
 shots through an FCPXML export (`shots_from_fcpxml.py`; after the editor has changed the cut, `gigsteady shots
 <cut_list.json> <any export.fcpxml> shots.json --rip-dir <renders>` takes the cut from a live cut list, checks each
-angle's multicam offset against the export, and takes Render in Place items from their files), and place finished results on a *duplicate* of the
+angle's multicam offset against the export, and takes Render in Place items from their files; a cut list clipped to the
+song's In/Out carries each item's whole range as `item_start`/`item_end`, and the shot covers the whole item), and
+place finished results on a *duplicate* of the
 timeline (`resolve_place.py`): one change at a time, each read back, grades set from the original, transforms
 composed, and an undo that removes only what it created (it refuses if the duplicate was renamed or adopted, since
 another timeline may then be playing its media). `eval/timeline_diff.py` then compares renders of the two
@@ -89,6 +93,8 @@ name, enable and lock) and stops on any change outside the track other than the 
 its own items moved. Its media goes in its own bin, so a duplicate-mode undo of the same job can't remove it (that
 undo refuses while a track placement is live). `--undo` deletes only the items it created (by unique id) and puts
 those zooms back. Markers and grades on other items are not in the snapshot.
+The placer matches each overlay's V1 original by its record range; an overlay that ends at or past the song's Out
+(Mark Out) may sit on a last item that runs on past it, matched by its start, and is placed up to the Out.
 Resolve API behaviours found along the way are noted in the code (for example: track enable
 reads `False` on a timeline that isn't current, and a flag on a multicam cut lands on the shared multicam clip, so
 `resolve_mark_cuts.py` marks cuts with timeline markers instead).
@@ -107,6 +113,13 @@ not, jumped 10%. Three rules in `src/gigsteady/edits.py` and `gigsteady eval bou
   zoom, is zoomed to show the overlay's crop (`manifest.py --items` writes `crop_matches.json`; `resolve_place.py`
   applies it, and leaves a Dynamic Zoom cut to the editor). Each overlay's log line says how much tighter the cover
   made it, on top of the stabiliser's crop. Place before any Render in Place: a RiP bakes the frame in, black edges included.
+- **Say how tight before rendering.** Work out each zoomed, panned or tilted cut's cover zoom, and list in the handover
+  how much tighter than the editor's framing it will be. Put anything over 5% to the editor as a choice: accept it, move
+  the framing, or leave the cut as shot. (The 5% is a starting point, not a measured threshold.)
+  `scripts/resolve_item_props.py <shots.json> > props.json` reads the cuts' properties from the current timeline, and
+  `gigsteady eval cover <shots.json> props.json` prints the table. At zoom 1.5 and Tilt -543 px, covering the frame
+  takes 1.503 where the editor's zoom over the stabiliser's would be 1.364, so the cut ends up 10% tighter. The table
+  expects track mode's 1.10 crop; a shot that locks off crops about 1.02 (`--stab-zoom 1.02`).
 - **Check the render.** `gigsteady eval boundaries <render> --record-in N --overlays <job>/place_state.json` (or `place_track_state.json`) measures
   the scale step across every overlay boundary from the pixels and fails (exit 1) on a 2-30% step where both sides
   show the same picture. Bigger steps are deliberate wide/tight cuts and pass; an editor's own small punch-in at an
@@ -121,6 +134,8 @@ not, jumped 10%. Three rules in `src/gigsteady/edits.py` and `gigsteady eval bou
   [--apply-list <gigstills apply list>]` compares each overlay in a render with the overlay track on (look off) against
   its output frame under its CDL, warped as placed. It fails an overlay that misses that prediction by more than 0.01
   mean absolute difference, and one that sits closer to the ungraded overlay than to the graded one (a dropped CDL).
+  Highlights clipped in the output frame (0.99 and over) are left out: Resolve grades the real value above 1.0, which the
+  decoded frame has lost. Each line gives the share left out.
   A grade read back from the API says what the node holds, not what renders. Check the weakest locks first
   (`--only A_rec23875 A_rec24528` on Immigrant Song).
 
@@ -132,7 +147,22 @@ songs;
 `--summary` pools them. Immigrant Song's 15 CAM A cuts are there: the buzz line separates Dean's 11 stabilise and 4
 leave calls (1.97 px left, 3.55 px stabilised). Wobble is recorded but doesn't decide: he left 21774 alone at 109 px.
 
-An OpenFX plugin front end is being explored: [docs/OFX-EXPLORATION.md](docs/OFX-EXPLORATION.md).
+What a job left: `gigsteady eval shake --job <job>` measures each output against the source window it was rendered
+from, from the picture alone on both sides, over the placed frames, in 4K px as the viewer sees them. Beside
+`jitter_rms` it reports `jitter_hf`, the same band through a local quadratic fit, which reads nothing for a steady
+acceleration: the sigma-2 Gaussian reads the L1 planner's eases in and out of a move as several px of "jitter". Each
+side is also measured on a ring along the frame edges. When the whole frame and the edges disagree by 2 px or more,
+the picture is following something that moves against the background (a performer, or a close subject's parallax),
+and the shot is judged on the edges, so a held performer doesn't read as improved. It writes
+`<job>/report/shake_residual.csv` and exits 1 when an output shakes more than its source. `--track-region edges` makes
+track mode hold the edges instead of the whole frame; it is opt-in (see `docs/KNOWN-ISSUES.md`).
+
+After the cut changes: `gigsteady eval handles <job> <new shots.json>` says which shots the job's outputs still cover
+(with the output frames to place), and which run past a handle and by how many frames. It writes those to
+`<job>/rerender_shots.json` for a batch into a new job directory, and exits 1 when there are any.
+
+An OpenFX plugin front end is being explored: [docs/OFX-EXPLORATION.md](docs/OFX-EXPLORATION.md). Tool work not started is in
+[docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Tests
 

@@ -244,7 +244,7 @@ def test_track_mode_stops_on_a_change_outside_the_track(tmp_path, monkeypatch):
     w, tl, job, rows, its = scene(tmp_path, crop_match=False)
     real = place.Placement.crop_match
 
-    def meddle(self, v1):                # something other than the run's own steps moves a V3 item
+    def meddle(self, v1, out=None):                # something other than the run's own steps moves a V3 item
         real(self, v1)
         tl.tracks["video"][2]["items"][0].start = 10
     monkeypatch.setattr(place.Placement, "crop_match", meddle)
@@ -416,7 +416,7 @@ def test_track_mode_fails_when_one_of_its_own_items_moved(tmp_path, monkeypatch)
     w, tl, job, rows, its = scene(tmp_path, crop_match=False)
     real = place.Placement.crop_match
 
-    def move_own(self, v1):
+    def move_own(self, v1, out=None):
         real(self, v1)
         mine = [i for i in tl.GetItemListInTrack("video", 2) if i.GetUniqueId() in self.state["created"]["items"]]
         mine[0].start, mine[0].end = mine[0].start + 5, mine[0].end + 5
@@ -553,3 +553,50 @@ def test_tool_dicts_compare_their_names():
             return self.t
     assert place.tools_diff(G({1: "Primaries", 2: "Curves"}), G({1: "Curves", 2: "Primaries"}), 1) == []
     assert place.tools_diff(G({1: "Primaries", 2: "Curves"}), G({1: "Primaries", 2: "HDR"}), 1) == [1]
+
+
+def test_a_last_overlay_clipped_to_the_out_is_placed_on_the_item_that_runs_past_it(tmp_path):
+    """The song's Out is 2501 (Mark Out 2500, inclusive). The last V1 cut runs 2400-2600; its overlay row was clipped
+    to 2400-2501. The placer matches the item by start and places the overlay to the Out."""
+    w, tl, job, rows, its = scene(tmp_path, crop_match=False)
+    last = w.item(tl, 1, 2400, 2600, "Multicam CAM A")
+    rows = rows + [_row("A_2400", 2400, 2501, "A_2400")]
+    tp, st, logs = run_track(w, tl, job, rows)
+    v2 = [(i.GetStart(), i.GetEnd()) for i in tl.GetItemListInTrack("video", 2)]
+    assert (2400, 2501) in v2
+    rec = st["placed"][-1]
+    assert rec["original"] == last.GetUniqueId() and rec["original_end"] == 2600
+    assert any("runs past the Out (2501)" in x for x in logs)
+
+
+@pytest.mark.parametrize("end", [2450, 2500])
+def test_an_overlay_short_of_its_item_and_of_the_out_is_still_refused(tmp_path, end):
+    w, tl, job, rows, its = scene(tmp_path, crop_match=False)
+    w.item(tl, 1, 2400, 2600, "Multicam CAM A")
+    with pytest.raises(Mismatch, match="original not found"):
+        run_track(w, tl, job, rows + [_row("A_2400", 2400, end, "A_2400")])
+
+
+def test_song_out_and_find_original():
+    view = {"inout": {"video": {"in": 10, "out": 99}}}
+    assert place.song_out(view, 1000) == 1100 and place.song_out({"inout": {}}, 0) is None
+    a, b = object(), object()
+    v1 = {(0, 50): a, (50, 120): b}
+    assert place.find_original(v1, {"record_start": 0, "record_end": 50}, 100) == (a, None)
+    assert place.find_original(v1, {"record_start": 50, "record_end": 100}, 100)[0] is b
+    assert place.find_original(v1, {"record_start": 50, "record_end": 100}, None) == (None, None)   # no Out marked
+
+
+def test_song_out_ignores_a_view_of_another_timeline():
+    view = {"timeline_id": "other", "inout": {"video": {"in": 0, "out": 99}}}
+    assert place.song_out(view, 0, "master") is None and place.song_out(view, 0, "other") == 100
+
+
+def test_a_crop_match_clipped_to_the_out_finds_the_item_that_runs_past_it(tmp_path):
+    w, tl, job, rows, its = scene(tmp_path)
+    last = w.item(tl, 1, 2400, 2600, "Multicam CAM A")
+    (job / "crop_matches.json").write_text(json.dumps([{
+        "record_start": 2400, "record_end": 2501, "angle": "CAM A", "overlay": "A_1000",
+        "overlay_record_start": 1000, "overlay_record_end": 1100}]))
+    tp, st, logs = run_track(w, tl, job, rows)
+    assert st["crop_matched"][-1]["item"] == last.GetUniqueId() and st["crop_matched"][-1]["result"] == "matched"

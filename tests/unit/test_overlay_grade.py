@@ -144,8 +144,54 @@ def test_a_grade_with_a_lut_is_not_checked(job):
     st["placed"][0].update(nodes=1, lut="Show/cam.cube")
     (job / "state.json").write_text(json.dumps(st))
     _render(job / "r.mkv", GRADE, TR)
-    assert _run(job, job / "r.mkv") == 0
+    assert _run(job, job / "r.mkv") == 2                                  # nothing was checked
     assert _result(job)["overlays"][0]["verdict"].startswith("not checked")
+
+
+def _clip_job(job, rows):
+    """The output's top `rows` lines clipped at 1.0, and the render Resolve makes from the real values (1.3) there under a
+    CDL that halves the picture: brighter than a prediction that starts at 1.0."""
+    import cv2
+    half = dict(GRADE, Slope="0.5 0.5 0.5", Offset="0 0 0", Power="1 1 1")
+    file, frames = [], []
+    for k in range(N_OUT):
+        f = _out_frame(k) * 0.9
+        f[:rows] = 1.0
+        file.append((f * 65535 + 0.5).astype("<u2"))
+    _write(job / "A_rec1010.mkv", file, OW, OH, "rgb48le")
+    for r in range(REC_IN, REC_END + 5):
+        f = _out_frame(max(PLACE_START + r - REC_START, 0)) * 0.9
+        f[:rows] = 1.3
+        img = cv2.resize(placed(f * 0.5, TR, (OW, OH)), (RW, RH), interpolation=cv2.INTER_AREA)
+        frames.append((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8))
+    _write(job / "r.mkv", frames, RW, RH, "rgb24")
+    st = json.loads((job / "state.json").read_text())
+    st["placed"][0]["cdl"] = half
+    (job / "state.json").write_text(json.dumps(st))
+
+
+def test_clipped_highlights_are_left_out(job, monkeypatch):
+    _clip_job(job, OH // 2)
+    assert _run(job, job / "r.mkv") == 0
+    r = _result(job)["overlays"][0]
+    assert r["verdict"] == "ok" and r["vs_prediction"] < 0.005 and 0.35 < r["clipped_share"] < 0.6
+    monkeypatch.setattr(OG, "CLIP", 2.0)                                  # without the mask: the false fail
+    assert _run(job, job / "r.mkv") == 1
+
+
+def test_a_wrong_grade_still_fails_beside_clipped_highlights(job):
+    _clip_job(job, OH // 2)
+    st = json.loads((job / "state.json").read_text())
+    st["placed"][0]["cdl"] = dict(st["placed"][0]["cdl"], Slope="0.6 0.6 0.6")
+    (job / "state.json").write_text(json.dumps(st))
+    assert _run(job, job / "r.mkv") == 1
+
+
+def test_an_overlay_clipped_all_over_is_not_checked(job):
+    _clip_job(job, OH)
+    assert _run(job, job / "r.mkv") == 2
+    r = _result(job)["overlays"][0]
+    assert r["verdict"].startswith("not checked: clipped") and len(r["skipped_frames"]) == 3 and not r["fail"]
 
 
 def test_equals_form_of_the_flag_and_a_render_starting_late(job):

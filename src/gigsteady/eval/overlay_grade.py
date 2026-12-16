@@ -12,6 +12,11 @@ transform (zoom and rotation about the centre, pan right, tilt up; eval.overlays
 without the CDL. Both are compared with the render at the render's size (capped at ANALYSIS), over the frame less a
 BORDER margin, as mean absolute difference in 0-1:
 
+Pixels whose output frame is clipped (any channel at CLIP or over) are left out, and so is every analysis pixel they
+reach: the decoded frame stops at 1.0, while Resolve grades the real value above it, so a CDL that lowers the highlights
+renders them brighter than predicted. Each row gives the share left out (clipped_share). An overlay with less than
+MIN_KEEP of every sampled frame left is reported "not checked".
+
 - vs_prediction over TOL fails (the render isn't the graded overlay: a wrong CDL, zoom, frame or source);
 - when the CDL's own effect (prediction against control) is at least NOISE and the render is closer to the control
   than to the prediction, it fails as "CDL did not land" (CopyGrades dropping the CDL looks exactly like this);
@@ -44,6 +49,8 @@ TOL = 0.01                   # the V1 verify's tolerance (gigstills grade-cdl ve
 NOISE = 0.004                # a CDL effect under this can't be told from encoder noise in an H.264 render
 BORDER = 0.03                # margin left out of the comparison (warp edges, scaler ringing)
 ANALYSIS = (960, 540)
+CLIP = 0.99                  # an output-frame channel at or over this is clipped (as gigstills grade-cdl verify)
+MIN_KEEP = 0.05              # least share of a frame left to compare once the clipped pixels are out
 LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
 IDENT_KEY = ((1.0, 1.0, 1.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (1.0,))
 
@@ -77,10 +84,22 @@ def shrink(img: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     return img if img.shape[1::-1] == tuple(size) else cv2.resize(img, size, interpolation=cv2.INTER_AREA)
 
 
-def mad(a: np.ndarray, b: np.ndarray, border: float = BORDER) -> float:
+def inner(a: np.ndarray, border: float = BORDER) -> np.ndarray:
     h, w = a.shape[:2]
     y, x = int(h * border), int(w * border)
-    return float(np.abs(a[y:h - y, x:w - x] - b[y:h - y, x:w - x]).mean())
+    return a[y:h - y, x:w - x]
+
+
+def mad(a: np.ndarray, b: np.ndarray, keep: np.ndarray | None = None, border: float = BORDER) -> float:
+    """Mean absolute difference inside the border, over the pixels in ``keep`` (HxW bool; None: all)."""
+    d = np.abs(inner(a, border) - inner(b, border))
+    return float((d if keep is None else d[inner(keep, border)]).mean())
+
+
+def unclipped(src: np.ndarray, tr: dict, timeline: tuple[int, int], size: tuple[int, int]) -> np.ndarray:
+    """Analysis pixels that no clipped pixel of the output frame reaches, placed and shrunk as the picture is."""
+    clip = (src.max(axis=-1) >= CLIP).astype(np.float32)
+    return shrink(placed(clip, tr, timeline), size) < 1e-3
 
 
 def cdl_for(m: dict, apply_rows: list[dict] | None) -> tuple[dict | None, str]:
@@ -126,19 +145,30 @@ def check(m: dict, render: str, record_in: int, cdl: dict | None, frames: int, t
     recs = sorted(set(np.linspace(a, b - 1, frames).round().astype(int).tolist()))
     graded = not is_identity(cdl)
     tr = m.get("transform") or {}
-    rows = []
+    rows, skipped = [], []
     for r in recs:                    # one 4K output frame in memory at a time
         out_f = int(m["place_start"]) + (r - int(m["record_start"]))
         src = to_float(grab(m["output"], out_f, ow, oh, ofps))
         ctl = shrink(placed(src, tr, timeline), size)
         pred = shrink(placed(cdl_apply(src, cdl), tr, timeline), size) if graded else ctl
+        keep = unclipped(src, tr, timeline, size)
         del src
+        share = 1 - float(inner(keep).mean())
+        if 1 - share < MIN_KEEP:
+            skipped.append({"record": r, "output_frame": out_f, "clipped_share": round(share, 4)})
+            continue
         ren = shrink(to_float(grab(render, r - record_in, rw, rh, rfps)), size)
-        rows.append({"record": r, "output_frame": out_f, "vs_prediction": round(mad(ren, pred), 4),
-                     "vs_ungraded": round(mad(ren, ctl), 4), "cdl_effect": round(mad(pred, ctl), 4)})
+        rows.append({"record": r, "output_frame": out_f, "vs_prediction": round(mad(ren, pred, keep), 4),
+                     "vs_ungraded": round(mad(ren, ctl, keep), 4), "cdl_effect": round(mad(pred, ctl, keep), 4),
+                     "clipped_share": round(share, 4)})
+    if not rows:
+        return {"name": m["name"], "record_start": m["record_start"], "record_end": m["record_end"], "graded": graded,
+                "cdl": cdl, "frames": [], "skipped_frames": skipped, "fail": False,
+                "verdict": "not checked: clipped highlights fill every sampled frame"}
     v, fail = verdict(rows, graded)
     return {"name": m["name"], "record_start": m["record_start"], "record_end": m["record_end"], "graded": graded,
-            "cdl": cdl, "frames": rows, "verdict": v, "fail": fail,
+            "cdl": cdl, "frames": rows, "skipped_frames": skipped, "verdict": v, "fail": fail,
+            "clipped_share": round(float(np.mean([x["clipped_share"] for x in rows])), 4),
             "vs_prediction": round(float(np.mean([x["vs_prediction"] for x in rows])), 4),
             "vs_ungraded": round(float(np.mean([x["vs_ungraded"] for x in rows])), 4),
             "cdl_effect": round(float(np.mean([x["cdl_effect"] for x in rows])), 4)}
@@ -197,19 +227,25 @@ def main(argv: list[str]) -> int:
         r = check(m, a.grade_render, a.record_in, cdl, a.frames, tl, rsize)
         r["cdl_from"] = src
         results.append(r)
+        if not r["frames"]:
+            print(f"skip {r['name']}: {r['verdict']}")
+            continue
         print(f"{'FAIL' if r['fail'] else 'ok  '} {r['name']}: {r['verdict']}; vs prediction {r['vs_prediction']:.4f}, "
-              f"vs ungraded {r['vs_ungraded']:.4f}, CDL effect {r['cdl_effect']:.4f} (CDL from {src})", flush=True)
+              f"vs ungraded {r['vs_ungraded']:.4f}, CDL effect {r['cdl_effect']:.4f}, "
+              f"{100 * r['clipped_share']:.0f}% clipped and left out (CDL from {src})", flush=True)
     out = a.out or a.job / "report"
     out.mkdir(parents=True, exist_ok=True)
     (out / "overlay_grade.json").write_text(json.dumps({
         "job": str(a.job), "render": a.grade_render, "record_in": a.record_in, "state": str(a.state),
         "apply_list": str(a.apply_list) if a.apply_list else None,
-        "constants": {"tol": TOL, "noise": NOISE, "border": BORDER, "analysis": ANALYSIS},
+        "constants": {"tol": TOL, "noise": NOISE, "border": BORDER, "analysis": ANALYSIS, "clip": CLIP,
+                      "min_keep": MIN_KEEP},
         "not_checked": notes, "overlays": results}, indent=1))
     bad = [r["name"] for r in results if r["fail"]]
-    print(f"OVERLAY GRADE {sum('cdl_effect' in r for r in results)} checked, {len(bad)} failed{': ' + ', '.join(bad) if bad else ''}; "
+    checked = sum('cdl_effect' in r for r in results)
+    print(f"OVERLAY GRADE {checked} checked, {len(bad)} failed{': ' + ', '.join(bad) if bad else ''}; "
           f"{out / 'overlay_grade.json'}")
-    return 1 if bad else 0
+    return 1 if bad else 0 if checked else 2
 
 
 if __name__ == "__main__":

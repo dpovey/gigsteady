@@ -9,6 +9,10 @@ editor's zoom on the cut, because a 1.5x crop shows shake 1.5x larger.
 
   jitter_rms    translation and rotation-at-corner residual after a sigma-2 frame Gaussian: the fast buzz
   jitter_p95    95th percentile of the same residual's magnitude
+  jitter_hf     the same residual after a local quadratic fit (Gaussian weights, sigma 3 frames) instead of the
+                Gaussian: about the same band (periods of 2-6 frames pass at 0.96-1.0, 8 frames at 0.75 against
+                0.71), but a steady acceleration (an ease in or out of a pan, as the L1 planner makes) leaves nothing,
+                where the sigma-2 Gaussian reads 1 px/frame^2 as 2 px of jitter. The residual check (--job) uses it.
   sway_rms      sigma-2 minus sigma-12 band: the handheld wobble and bob (about 0.3-2 Hz)
   pan_fw_s_p90  90th-percentile speed of the sigma-12 path, frame widths a second: the deliberate move
   travel_fw     net sigma-12 displacement over the cut, frame widths
@@ -24,6 +28,7 @@ rule and the calls disagree. ``--sway N`` tries a wobble line against the labels
 usage: gigsteady eval shake <shots.json> [--out shake.csv] [--labels <calls>] [--jitter 3] [--sway N]
                             [--from-csv <earlier shake.csv>] [--record <song> [--db <label file>]]
        gigsteady eval shake --summary [--db <label file>]
+       gigsteady eval shake --job <job> [--only NAME ...] [--out <csv>]   residual shake: see eval/residual.py
 
 shots.json: gigsteady's shots list, or any list of {name, src, in, out (exclusive), zoom}, in source frames. The zoom
 is ``zoom`` when given, else the item's ZoomX times the angle's zoom (item_transform, angle_transform).
@@ -47,8 +52,9 @@ JITTER_MIN = 3.0           # px rms at 4K
 SWAY_MIN = None            # no wobble line (Dean, 2026-12-06); a number tries one, px rms at 4K
 HALF_DIAG_4K = float(np.hypot(1920, 1080))
 CALLS = ("stabilise", "leave")
-COLUMNS = ("name", "in", "out", "frames", "zoom", "jitter_rms", "jitter_p95", "sway_rms", "pan_fw_s_p90", "travel_fw",
-           "l1_corr_max", "matched", "gyro", "r2")
+COLUMNS = ("name", "in", "out", "frames", "zoom", "jitter_rms", "jitter_p95", "jitter_hf", "sway_rms", "pan_fw_s_p90",
+           "travel_fw", "l1_corr_max", "matched", "gyro", "r2")
+HF_SIGMA = 3.0             # frames: Gaussian weights of the local quadratic fit behind jitter_hf
 DB = Path(__file__).resolve().parents[3] / "eval" / "shake_labels.json"
 
 
@@ -63,13 +69,32 @@ def rms(a: np.ndarray) -> float:
 
 def shot_zoom(shot: dict) -> float:
     """The editor's zoom on the cut: ``zoom``, else the item's (item_transform "zoom" as gigsteady shots and the FCPXML
-    reader write it, ``zoom_x``, or a Resolve-style ZoomX) times the angle's (angle_transform "zoom")."""
+    reader write it, ``zoom_x``, or a Resolve-style ZoomX) times the angle's (angle_transform "zoom").
+    A shot merged across a through-edit keeps its items' transforms in ``parts``: the first part's is taken."""
     if shot.get("zoom") is not None:
         return float(shot["zoom"])
-    it = shot.get("item_transform") or {}
+    it = shot.get("item_transform") or ((shot.get("parts") or [{}])[0].get("item_transform")) or {}
     item = (it.get("zoom") or (None,))[0] or shot.get("zoom_x") or it.get("ZoomX") or 1.0
     angle = ((shot.get("angle_transform") or {}).get("zoom") or (1.0, 1.0))[0]
     return float(item) * float(angle)
+
+
+def quad_smooth(path: np.ndarray, sigma: float = HF_SIGMA) -> np.ndarray:
+    """Each column through a Gaussian-weighted local quadratic fit (3 sigma each side, fewer frames at the ends):
+    a smoother that passes steady accelerations exactly, unlike a Gaussian."""
+    n = len(path)
+    if n < 3:
+        return path.copy()
+    h = int(np.ceil(3 * sigma))
+    out = np.empty_like(path, dtype=float)
+    for i in range(n):
+        lo, hi = max(0, i - h), min(n, i + h + 1)
+        t = np.arange(lo, hi) - i
+        w = np.exp(-t ** 2 / (2 * sigma * sigma))
+        X = np.column_stack([np.ones_like(t), t, t * t]).astype(float)
+        coef = np.linalg.lstsq(X.T @ (w[:, None] * X), (X * w[:, None]).T, rcond=None)[0][0]
+        out[i] = coef @ path[lo:hi]
+    return out
 
 
 def metrics(path: np.ndarray, p: np.ndarray, good: np.ndarray, k: float, fps: float, a: int, b: int,
@@ -79,6 +104,7 @@ def metrics(path: np.ndarray, p: np.ndarray, good: np.ndarray, k: float, fps: fl
     from ..track import gauss_smooth
     s2, s12 = gauss_smooth(path, 2.0), gauss_smooth(path, 12.0)
     jit = xy_rot(path - s2, k)[a:b] * zoom
+    hf = xy_rot(path - quad_smooth(path), k)[a:b] * zoom
     sway = xy_rot(s2 - s12, k)[a:b] * zoom
     lo = s12[a:b, :2] * k
     speed = np.hypot(*np.diff(lo, axis=0).T) * fps / 3840 if len(lo) > 1 else np.zeros(0)
@@ -86,6 +112,7 @@ def metrics(path: np.ndarray, p: np.ndarray, good: np.ndarray, k: float, fps: fl
     return {"frames": b - a, "zoom": zoom,
             "jitter_rms": round(rms(jit), 2),
             "jitter_p95": round(float(np.percentile(np.linalg.norm(jit, axis=1), 95)), 2) if len(jit) else 0.0,
+            "jitter_hf": round(rms(hf), 2),
             "sway_rms": round(rms(sway), 2),
             "pan_fw_s_p90": round(float(np.percentile(speed, 90)), 3) if len(speed) else 0.0,
             "travel_fw": round(float(np.hypot(*(lo[-1] - lo[0])) / 3840), 3) if len(lo) else 0.0,
@@ -208,6 +235,9 @@ def _report(cmp: dict) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if any(x == "--job" or x.startswith("--job=") for x in argv):
+        from . import residual
+        return residual.main(argv)
     ap = argparse.ArgumentParser(prog="gigsteady eval shake", description=__doc__.split("\n\n")[0])
     ap.add_argument("shots", type=Path, nargs="?")
     ap.add_argument("--out", type=Path, help="CSV of the measurements (a .json beside it holds the rows and calls)")
