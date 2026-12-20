@@ -13,6 +13,8 @@ def pytest_runtest_setup(item):
     record fails instead, so an incomplete copy can't pass as green. Runs after pytest's own skip marks, so a footage
     test without its media still skips."""
     for mk in item.iter_markers("records"):
+        if not mk.args:
+            pytest.fail("the records marker needs the paths the test reads", pytrace=False)
         gone = [str(p) for p in mk.args if not Path(p).exists()]
         if gone:
             if records_expected():

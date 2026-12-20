@@ -3,17 +3,18 @@
 The recorded test fixtures (boundary pair rows of delivered songs, shot lists, prototype motion paths) and the shake
 label file (an editor's stabilise / leave calls beside each cut's numbers) live in a private records repo, read from
 `$BOTTB_RECORDS/gigsteady/<path>`; their in-repo paths (MOVED) are untracked and, on the author's machine, links to
-that place. Before the cutover they were tracked at those paths. Tests that need them carry the `records` marker and skip when they are absent, so
-the suite passes with no records anywhere; the synthetic fixtures in `tests/synthetic/` keep the same rules covered.
+that place. Before the cutover they were tracked at those paths. Tests that need them carry the `records` marker and
+skip when they are absent, so the suite passes with no records anywhere; the synthetic fixtures in `tests/synthetic/`
+keep the same rules covered.
 
-After the cutover, on a machine that has the records checkout, a missing record fails its test instead of skipping it
+On a machine that has the records checkout, a missing record fails its test instead of skipping it
 (`records_expected`), so an incomplete copy can't pass as green; only a machine without records skips.
 
   BOTTB_RECORDS     root of the records checkout (default ~/src/personal/bottb-records)
-  RECORDS_CUTOVER   set to 1 to test the post-cutover layout before the constant below is flipped
+  RECORDS_CUTOVER   env 1 forces the switch on (it is on already; it mattered while the constant was False)
 
     python -m gigsteady.records          # the switch, the root, and where each record path resolves
-    python -m gigsteady.records --link   # after the cutover: make each absent in-repo record path a link to its records copy
+    python -m gigsteady.records --link   # make each absent in-repo record path a link to its records copy
 """
 from __future__ import annotations
 

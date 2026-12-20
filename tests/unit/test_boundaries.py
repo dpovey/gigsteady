@@ -44,8 +44,8 @@ def test_synthetic_deliberate_wide_tight_cuts_are_same_picture_but_pass():
     assert [(r["record"], r["fail"]) for r in big] == [(1350, False), (1400, False)]
 
 
-@pytest.mark.parametrize("song", ["song1", "song2", "song3", "song4", "song5", "song6"])
-@pytest.mark.records(FIX)
+@pytest.mark.parametrize("song", [pytest.param(s, marks=pytest.mark.records(FIX / f"{s}.json"))
+                                  for s in ("song1", "song2", "song3", "song4", "song5", "song6")])
 def test_six_deliveries(song):
     d, pairs = load(song)
     rows = bd.check(pairs, d["record_in"], d["overlays"])

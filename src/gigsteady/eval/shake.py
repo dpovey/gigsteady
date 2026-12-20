@@ -34,8 +34,8 @@ shots.json: gigsteady's shots list, or any list of {name, src, in, out (exclusiv
 is ``zoom`` when given, else the item's ZoomX times the angle's zoom (item_transform, angle_transform).
 <calls>: a shots.selection.json (``selected`` true = stabilise), or {name: "stabilise" | "leave"}.
 --from-csv takes the metrics from an earlier run instead of measuring (the same columns).
-The label file defaults to eval/shake_labels.json in this repository, or in the records checkout after the records
-cutover (gigsteady.records).
+The label file defaults to eval/shake_labels.json in the records checkout (gigsteady.records), which the author's
+checkout links at the same path in this repository.
 """
 from __future__ import annotations
 
