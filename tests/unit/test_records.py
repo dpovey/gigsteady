@@ -9,8 +9,12 @@ import recordpaths as rp
 
 REPO = rp.REPO
 DRIVE = "/Volumes/" + "BOTTB"      # split so this file doesn't match itself
-# Tracked files that held the drive path on 2026-11-30 (5 files). The three shot lists are records and leave the
-# repo at cutover; media.py maps recorded paths to env roots; test_no_personal_paths.py tests that mapping.
+# The drives of the 2026-12 reorganisation (the roots map in ~/.config/bottb/roots.json, and the legacy names it maps
+# from). No tracked file names any of them, so none is allow-listed.
+NEW_DRIVES = tuple("/Volumes/" + d for d in ("Media", "show-2026", "Supp1Tb", "External Storage", "Extreme SSD"))
+# Tracked files that held the BOTTB drive path on 2026-11-30 (5 files). The three shot lists are records and leave the
+# repo at cutover; media.py maps recorded paths to env roots; test_no_personal_paths.py tests that mapping. Files main
+# added up to 2026-12-20 add none.
 DRIVE_PATH_ALLOWED = {
     "tests/fixtures/pit_hard_shots.json",
     "tests/fixtures/v2_photopit_shots.json",
@@ -60,6 +64,13 @@ def test_no_answer_key_is_tracked():
 def test_no_new_file_names_the_media_drive():
     found = set(_git("grep", "-l", "-F", "-e", DRIVE))
     assert found <= DRIVE_PATH_ALLOWED, f"new files name {DRIVE}: {sorted(found - DRIVE_PATH_ALLOWED)}"
+
+
+@needs_git
+def test_no_file_names_a_reorganised_drive():
+    args = [a for d in NEW_DRIVES for a in ("-e", d)]
+    found = _git("grep", "-l", "-I", "-F", *args)
+    assert not found, f"files name a media drive ({', '.join(NEW_DRIVES)}): {found}"
 
 
 def test_before_cutover_records_are_read_in_place(monkeypatch):

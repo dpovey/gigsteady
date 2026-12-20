@@ -173,8 +173,8 @@ uv run pytest -m footage           # regression tests against the author's foota
 
 Tests marked `records` read the author's recorded fixtures (boundary measurements of delivered songs, shot lists,
 prototype motion paths), which are moving from `tests/fixtures` to a private records checkout
-(`$BOTTB_RECORDS/gigsteady/tests/fixtures`), and skip when they are absent; `tests/synthetic/` holds made-up fixtures in the same formats, so the rules stay covered without them
-(`tests/recordpaths.py`).
+(`$BOTTB_RECORDS/gigsteady/tests/fixtures`), and skip when they are absent; `tests/synthetic/` holds made-up fixtures
+in the same formats, so the rules stay covered without them (`tests/recordpaths.py`).
 
 The footage tests read their media from `GIGSTEADY_MEDIA_SYD26` (folder holding `PHOTOPIT_ROAMING/` and
 `STATIC DESKCAM/`), `GIGSTEADY_MEDIA_BOTTB` (folder holding `Footage/CAM A (Roaming)/`), `GIGSTEADY_PROTO`
