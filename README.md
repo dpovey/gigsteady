@@ -172,11 +172,11 @@ uv run pytest -m footage           # regression tests against the author's foota
 ```
 
 Tests marked `records` read the author's records: the recorded fixtures in `tests/fixtures` (boundary measurements of
-delivered songs, shot lists, prototype motion paths) and the shake label file `eval/shake_labels.json`. These are
-moving to a private records checkout (`$BOTTB_RECORDS/gigsteady/<same path>`, see `src/gigsteady/records.py`), and
-the tests skip when they are absent; `tests/synthetic/` holds made-up fixtures in the same formats, so the rules stay
-covered without them. After the move, on a machine with the records checkout, a missing record fails its test instead
-of skipping it. `python -m gigsteady.records` shows where each record path resolves, and `--link` makes the in-repo
+delivered songs, shot lists, prototype motion paths) and the shake label file `eval/shake_labels.json`. These live
+in a private records checkout (`$BOTTB_RECORDS/gigsteady/<same path>`, see `src/gigsteady/records.py`), and the
+tests skip when they are absent; `tests/synthetic/` holds made-up fixtures in the same formats, so the rules stay
+covered without them. On a machine with the records checkout, a missing record fails its test instead of skipping
+it. `python -m gigsteady.records` shows where each record path resolves, and `--link` makes the in-repo
 paths links to the records copy.
 
 The footage tests read their media from `GIGSTEADY_MEDIA_SYD26` (folder holding `PHOTOPIT_ROAMING/` and

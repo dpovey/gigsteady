@@ -11,3 +11,7 @@ work/
 
 # local machine paths for the footage tests (direnv); never commit
 .envrc
+
+# records (src/gigsteady/records.py): kept in a private records checkout; locally these paths are links to it
+/tests/fixtures
+/eval/shake_labels.json

@@ -12,13 +12,9 @@ DRIVE = "/Volumes/" + "BOTTB"      # split so this file doesn't match itself
 # The drives of the 2026-12 reorganisation (the BotTB roots map, and the legacy names it maps from). No tracked file
 # names any of them, so none is allow-listed.
 NEW_DRIVES = tuple("/Volumes/" + d for d in ("Media", "show-2026", "Supp1Tb", "External Storage", "Extreme SSD"))
-# Tracked files that held the BOTTB drive path on 2026-11-30 (5 files). The three shot lists are records and leave the
-# repo at cutover; media.py maps recorded paths to env roots; test_no_personal_paths.py tests that mapping. Files main
-# added up to 2026-12-20 add none.
+# Tracked files that hold the BOTTB drive path: media.py maps recorded paths to env roots; test_no_personal_paths.py
+# tests that mapping. (Three recorded shot lists also held it until they moved to the records repo, 2026-12-20.)
 DRIVE_PATH_ALLOWED = {
-    "tests/fixtures/pit_hard_shots.json",
-    "tests/fixtures/v2_photopit_shots.json",
-    "tests/fixtures/v2_staticdesk_shots.json",
     "tests/regress/media.py",
     "tests/unit/test_no_personal_paths.py",
 }

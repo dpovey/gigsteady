@@ -1,9 +1,9 @@
 """Where the author's records live: real show measurements and judgements kept out of this public repo.
 
 The recorded test fixtures (boundary pair rows of delivered songs, shot lists, prototype motion paths) and the shake
-label file (an editor's stabilise / leave calls beside each cut's numbers) are moving into a private records repo.
-Until the cutover they stay at their in-repo paths (MOVED); after it they are read from
-`$BOTTB_RECORDS/gigsteady/<path>`. Tests that need them carry the `records` marker and skip when they are absent, so
+label file (an editor's stabilise / leave calls beside each cut's numbers) live in a private records repo, read from
+`$BOTTB_RECORDS/gigsteady/<path>`; their in-repo paths (MOVED) are untracked and, on the author's machine, links to
+that place. Before the cutover they were tracked at those paths. Tests that need them carry the `records` marker and skip when they are absent, so
 the suite passes with no records anywhere; the synthetic fixtures in `tests/synthetic/` keep the same rules covered.
 
 After the cutover, on a machine that has the records checkout, a missing record fails its test instead of skipping it
@@ -24,8 +24,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 REPO_NAME = "gigsteady"
 
-# The one cutover switch for this repo. False: records are read from their in-repo paths (today's layout).
-RECORDS_CUTOVER = False
+# The one cutover switch for this repo. True: records are read from the records checkout (False was the old layout).
+RECORDS_CUTOVER = True
 
 # Record paths, relative to the repo root, that move to the records repo at cutover.
 MOVED = ("tests/fixtures", "eval/shake_labels.json")
