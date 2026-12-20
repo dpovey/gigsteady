@@ -9,16 +9,21 @@ from gigsteady import io
 from gigsteady.lock import analyse_lock
 from gigsteady.pipeline import Options, stabilise
 from gigsteady.probe import probe
+from gigsteady.records import records_path
 from gigsteady.track import analyse_track
 from fixture_io import find_shot, read_motion
 from media import dev_dir, local, syd26
-from recordpaths import records_path
 
 FIX = records_path("tests/fixtures")
 SD = str(syd26("STATIC DESKCAM/3O1A7144.MP4"))
 PIT = str(syd26("PHOTOPIT_ROAMING/0V6A0922.MP4"))
 pytestmark = [pytest.mark.footage, pytest.mark.skipif(not Path(SD).exists(), reason="set GIGSTEADY_MEDIA_SYD26 to the folder holding STATIC DESKCAM/")]
-needs_records = pytest.mark.skipif(not (FIX / "proto_paths").is_dir(), reason=f"recorded fixtures not found at {FIX}")
+
+
+def needs_records(*rel: str):
+    """Skip unless every recorded file the test reads (relative to the fixtures folder) is there."""
+    gone = [r for r in rel if not (FIX / r).is_file()]
+    return pytest.mark.skipif(bool(gone), reason=f"recorded fixtures not found under {FIX}: {', '.join(gone)}")
 
 
 def proto(name):
@@ -26,8 +31,8 @@ def proto(name):
 
 
 @pytest.mark.records
-@needs_records
-@pytest.mark.parametrize("name", ["SD_unstab_308139", "SD_render8", "SD_render7", "SD_unstab_320904"])
+@pytest.mark.parametrize("name", [pytest.param(n, marks=needs_records(f"proto_paths/{n}.csv"))
+                                  for n in ("SD_unstab_308139", "SD_render8", "SD_render7", "SD_unstab_320904")])
 def test_lock_path_parity(name):
     start, n, ref = proto(name)
     r = analyse_lock(io.decode_gray(SD, start, n))
@@ -35,9 +40,10 @@ def test_lock_path_parity(name):
 
 
 @pytest.mark.records
-@needs_records
-@pytest.mark.parametrize("name,shots,smoother", [("PP_rec297197", "v2_photopit_shots.json", "gauss"),
-                                                 ("HARD00_src26401", "pit_hard_shots.json", "l1")])
+@pytest.mark.parametrize("name,shots,smoother", [
+    pytest.param(n, sh, sm, marks=needs_records(sh, f"proto_paths/{n}.csv"))
+    for n, sh, sm in (("PP_rec297197", "v2_photopit_shots.json", "gauss"),
+                      ("HARD00_src26401", "pit_hard_shots.json", "l1"))])
 def test_track_path_parity(name, shots, smoother):
     s = find_shot(FIX / shots, name)
     _, _, ref = proto(name)

@@ -1,6 +1,7 @@
 """gigsteady eval shake: the metrics on a known path, the rule, the calls, and the label file."""
 import csv
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -8,6 +9,9 @@ import pytest
 from gigsteady.eval import shake as S
 
 IMMIGRANT = "Immigrant Song (Brisbane 2026)"
+SYNTH = Path(__file__).resolve().parents[1] / "synthetic" / "shake_labels.json"
+LABELS = S.default_db()             # the recorded label file (a record: in the records checkout after the cutover)
+needs_labels = pytest.mark.skipif(not LABELS.is_file(), reason=f"recorded label file not found at {LABELS}")
 
 
 def _path(n, buzz_px=0.0, sway_px=0.0, pan_px_per_frame=0.0, k=4.0):
@@ -67,8 +71,23 @@ def test_read_labels(tmp_path):
         S.read_labels(p)
 
 
+def test_summary_on_synthetic_labels_the_rule_agrees_with_every_call():
+    """The rule against a made-up song's calls: jitter alone separates them (2.4 left, 3.2 stabilised), the uncalled
+    cut is left out, and a 100 px wobble line disagrees only on the big-wobble cut that was left alone."""
+    db = S.load_db(SYNTH)
+    g = S.summary(db)
+    assert g["labelled"] == 6 and g["unlabelled"] == [] and g["rule"] == {"jitter_min": 3.0, "sway_min": None}
+    assert g["disagree"] == [] and g["gap"]["jitter_rms"]["separates"] and not g["gap"]["sway_rms"]["separates"]
+    assert g["gap"]["jitter_rms"]["leave_max"] == 2.4 and g["gap"]["jitter_rms"]["stabilise_min"] == 3.2
+    s = S.summary(db, sway_min=100.0)
+    assert [d["name"].split(": ")[-1] for d in s["disagree"]] == ["S_rec1100"]
+    assert (db["rule"]["jitter_min"], db["rule"]["sway_min"]) == (S.JITTER_MIN, S.SWAY_MIN)
+
+
+@pytest.mark.records
+@needs_labels
 def test_immigrant_song_labels_are_recorded_beside_the_numbers():
-    db = S.load_db(S.DB)
+    db = S.load_db(LABELS)
     song = next(s for s in db["songs"] if s["song"] == IMMIGRANT)
     calls = [r["call"] for r in song["rows"]]
     assert len(calls) == 15 and calls.count("stabilise") == 11 and calls.count("leave") == 4
@@ -77,15 +96,17 @@ def test_immigrant_song_labels_are_recorded_beside_the_numbers():
     assert all({"jitter_rms", "sway_rms", "zoom"} <= set(r) for r in song["rows"])
 
 
+@pytest.mark.records
+@needs_labels
 def test_summary_the_rule_agrees_with_every_call():
     """On Immigrant Song, jitter alone separates the calls (1.97 left, 3.55 stabilised). A 100 px wobble line, tried
     by hand, disagrees on 21774, which Dean left alone: why the ruling dropped it."""
-    g = S.summary(S.load_db(S.DB))
+    g = S.summary(S.load_db(LABELS))
     assert g["labelled"] >= 15 and g["rule"]["sway_min"] is None
     assert g["disagree"] == [] and g["gap"]["jitter_rms"]["separates"]
-    s = S.summary(S.load_db(S.DB), sway_min=100.0)
+    s = S.summary(S.load_db(LABELS), sway_min=100.0)
     assert [d["name"].split(": ")[-1] for d in s["disagree"]] == ["A_rec21774"]
-    db = S.load_db(S.DB)
+    db = S.load_db(LABELS)
     assert db["rule"]["sway_min"] is None and "2026-12-06" in db["rule"]["ruling"]
     # the ruling recorded with the labels and the code's defaults must agree
     assert (db["rule"]["jitter_min"], db["rule"]["sway_min"]) == (S.JITTER_MIN, S.SWAY_MIN)

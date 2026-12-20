@@ -90,6 +90,6 @@ def test_lock_path_parity_on_a_synthetic_shot():
     assert r.good.all()
     # Against ground truth (not the prototype's own output, as in the recorded test) the lock's subpixel bias reaches
     # about 1.5 4K px on this path (measured 1.2-1.5 over scene seeds); a one-frame misalignment of shot list and path
-    # would read about 5 px, a sign error tens of px.
+    # reads about 19 px (the path's largest frame step) and a sign error about 33 px.
     err = np.abs(centred(r.p[:, :2] * 4) - centred(ref))
     assert err.max() < 2.0, err.max()

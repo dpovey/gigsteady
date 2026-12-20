@@ -1,10 +1,10 @@
-"""Where the author's recorded test data (real show measurements) lives.
+"""Where the author's records live: real show measurements and judgements kept out of this public repo.
 
-The real fixtures (boundary pair rows of delivered songs, shot lists, prototype motion paths) are moving out of this
-public repo into a private records repo. Until the cutover they stay at `tests/fixtures/`; after it they are read
-from `$BOTTB_RECORDS/gigsteady/tests/fixtures/`. Tests that need them carry the `records` marker and skip when they
-are absent, so the suite passes with no records anywhere; the synthetic fixtures in `tests/synthetic/` keep the
-same rules covered.
+The recorded test fixtures (boundary pair rows of delivered songs, shot lists, prototype motion paths) and the shake
+label file (an editor's stabilise / leave calls beside each cut's numbers) are moving into a private records repo.
+Until the cutover they stay at their in-repo paths (MOVED); after it they are read from
+`$BOTTB_RECORDS/gigsteady/<path>`. Tests that need them carry the `records` marker and skip when they are absent, so
+the suite passes with no records anywhere; the synthetic fixtures in `tests/synthetic/` keep the same rules covered.
 
   BOTTB_RECORDS     root of the records checkout (default ~/src/personal/bottb-records)
   RECORDS_CUTOVER   set to 1 to test the post-cutover layout before the constant below is flipped
@@ -14,14 +14,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 REPO_NAME = "gigsteady"
 
 # The one cutover switch for this repo. False: records are read from their in-repo paths (today's layout).
 RECORDS_CUTOVER = False
 
 # Record paths, relative to the repo root, that move to the records repo at cutover.
-MOVED = ("tests/fixtures",)
+MOVED = ("tests/fixtures", "eval/shake_labels.json")
 
 
 class StaleRecordsCopy(RuntimeError):

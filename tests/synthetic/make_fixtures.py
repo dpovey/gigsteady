@@ -6,6 +6,8 @@ boundaries.json   pair rows (scale, inliers) around the overlay boundaries of on
                   of `gigsteady eval boundaries`; the expected results are in tests/unit/test_boundaries.py.
 shots.json        a shot list in the recorded format (name, src, start, n, rec_start).
 motion/*.csv      a correction path per shot in the prototype's format (4K pixels), for the lock parity test.
+shake_labels.json a label file in the recorded format of `gigsteady eval shake --record`: one made-up song, its
+                  cuts' numbers and stabilise / leave calls; the expected results are in tests/unit/test_shake.py.
 """
 import csv
 import json
@@ -75,9 +77,28 @@ def motion(shot: dict, seed: int) -> list[dict]:
              "matched": 1} for k in range(n)]
 
 
+# name, jitter_rms, sway_rms, call (px rms at 4K). Jitter alone separates the calls (2.4 left, 3.2 stabilised); the
+# first cut has a big wobble and was left alone, so a 100 px wobble line disagrees on it alone. The last is uncalled.
+SHAKE_ROWS = (("S_rec1100", 0.9, 109.0, "leave"), ("S_rec1300", 1.6, 12.0, "leave"), ("S_rec1500", 2.4, 30.0, "leave"),
+              ("S_rec1700", 3.2, 8.0, "stabilise"), ("S_rec1900", 4.1, 25.0, "stabilise"),
+              ("S_rec2100", 6.0, 60.0, "stabilise"), ("S_rec2300", 5.0, 5.0, None))
+
+
+def shake_labels() -> dict:
+    rows = []
+    for i, (name, jitter, sway, call) in enumerate(SHAKE_ROWS):
+        rows.append({"name": name, "in": 100 * i, "out": 100 * i + 60, "frames": 60, "zoom": 1.0, "jitter_rms": jitter,
+                     "jitter_p95": round(jitter * 1.6, 2), "sway_rms": sway, "pan_fw_s_p90": 0.02, "travel_fw": 0.01,
+                     "l1_corr_max": 40.0, "matched": 1.0, "gyro": "used", "r2": 0.9, "call": call})
+    return {"note": "Synthetic: made-up numbers and calls in the shape of eval/shake_labels.json.",
+            "songs": [{"song": "Synthetic song A", "recorded": "2026-01-01", "source": "synthetic.csv", "rows": rows}],
+            "rule": {"jitter_min": 3.0, "sway_min": None, "ruling": "made up: stabilise on jitter_rms >= 3 px only"}}
+
+
 def main():
     (HERE / "boundaries.json").write_text(json.dumps(boundaries(), indent=1) + "\n")
     (HERE / "shots.json").write_text(json.dumps(SHOTS, indent=1) + "\n")
+    (HERE / "shake_labels.json").write_text(json.dumps(shake_labels(), indent=1) + "\n")
     (HERE / "motion").mkdir(exist_ok=True)
     for i, s in enumerate(SHOTS):
         rows = motion(s, 20 + i)

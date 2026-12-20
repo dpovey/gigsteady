@@ -34,7 +34,8 @@ shots.json: gigsteady's shots list, or any list of {name, src, in, out (exclusiv
 is ``zoom`` when given, else the item's ZoomX times the angle's zoom (item_transform, angle_transform).
 <calls>: a shots.selection.json (``selected`` true = stabilise), or {name: "stabilise" | "leave"}.
 --from-csv takes the metrics from an earlier run instead of measuring (the same columns).
-The label file defaults to eval/shake_labels.json in this repository.
+The label file defaults to eval/shake_labels.json in this repository, or in the records checkout after the records
+cutover (gigsteady.records).
 """
 from __future__ import annotations
 
@@ -47,6 +48,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ..records import records_path
+
 HANDLES = 25
 JITTER_MIN = 3.0           # px rms at 4K
 SWAY_MIN = None            # no wobble line (Dean, 2026-12-06); a number tries one, px rms at 4K
@@ -55,7 +58,12 @@ CALLS = ("stabilise", "leave")
 COLUMNS = ("name", "in", "out", "frames", "zoom", "jitter_rms", "jitter_p95", "jitter_hf", "sway_rms", "pan_fw_s_p90",
            "travel_fw", "l1_corr_max", "matched", "gyro", "r2")
 HF_SIGMA = 3.0             # frames: Gaussian weights of the local quadratic fit behind jitter_hf
-DB = Path(__file__).resolve().parents[3] / "eval" / "shake_labels.json"
+LABELS = "eval/shake_labels.json"     # a record: the editor's calls on real shows (gigsteady.records)
+
+
+def default_db() -> Path:
+    """The label file: in this repository before the records cutover, in the records checkout after it."""
+    return records_path(LABELS)
 
 
 def xy_rot(path: np.ndarray, k: float) -> np.ndarray:
@@ -246,9 +254,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--sway", type=float, default=SWAY_MIN, help="try a wobble line (off by default: Dean, 2026-12-06)")
     ap.add_argument("--from-csv", type=Path, help="take the metrics from an earlier shake CSV instead of measuring")
     ap.add_argument("--record", metavar="SONG", help="write this song's rows and calls into the label file")
-    ap.add_argument("--db", type=Path, default=DB, help="the label file (default: eval/shake_labels.json)")
+    ap.add_argument("--db", type=Path, help="the label file (default: eval/shake_labels.json, see gigsteady.records)")
     ap.add_argument("--summary", action="store_true", help="the rule against every song in the label file")
     a = ap.parse_args(argv)
+    a.db = a.db or default_db()
     if a.summary:
         s = summary(load_db(a.db), a.jitter, a.sway)
         print(", ".join(f"{x['song']} ({x['labelled']} labelled)" for x in s["songs"]))

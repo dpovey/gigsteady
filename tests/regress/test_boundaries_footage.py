@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from gigsteady.eval import boundaries as bd
-from recordpaths import records_path
+from gigsteady.records import records_path
 
 FIX = records_path("tests/fixtures/boundaries/song1.json")
 RENDER = Path(os.environ.get("GIGSTEADY_BOUNDARY_RENDER", "/nonexistent-set-GIGSTEADY_BOUNDARY_RENDER"))

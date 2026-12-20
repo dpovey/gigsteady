@@ -1,16 +1,16 @@
-"""The records seam (tests/recordpaths.py) and the guard that keeps records out of this public repo."""
+"""The records seam (src/gigsteady/records.py) and the guard that keeps records out of this public repo."""
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-import recordpaths as rp
+from gigsteady import records as rp
 
 REPO = rp.REPO
 DRIVE = "/Volumes/" + "BOTTB"      # split so this file doesn't match itself
-# The drives of the 2026-12 reorganisation (the roots map in ~/.config/bottb/roots.json, and the legacy names it maps
-# from). No tracked file names any of them, so none is allow-listed.
+# The drives of the 2026-12 reorganisation (the BotTB roots map, and the legacy names it maps from). No tracked file
+# names any of them, so none is allow-listed.
 NEW_DRIVES = tuple("/Volumes/" + d for d in ("Media", "show-2026", "Supp1Tb", "External Storage", "Extreme SSD"))
 # Tracked files that held the BOTTB drive path on 2026-11-30 (5 files). The three shot lists are records and leave the
 # repo at cutover; media.py maps recorded paths to env roots; test_no_personal_paths.py tests that mapping. Files main
@@ -49,7 +49,9 @@ def test_no_moved_record_path_is_tracked_after_cutover():
 
 @needs_git
 def test_no_tracked_link_into_the_records_repo():
-    links = [line.split("\t", 1)[1] for line in _git("ls-files", "-s") if line.startswith("120000 ")]
+    r = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=REPO, capture_output=True, text=True, check=True)
+    links = [e.split("\t", 1)[1] for e in r.stdout.split("\0") if e.startswith("120000 ")]
+    links = [f for f in links if os.path.islink(REPO / f)]          # a tracked link deleted from the work tree
     bad = [f for f in links if "bottb-records" in os.readlink(REPO / f)
            or Path(os.path.realpath(REPO / f)).is_relative_to(rp.records_root().resolve())]
     assert not bad, f"tracked links into the records repo (they belong in .gitignore): {bad}"
@@ -62,7 +64,7 @@ def test_no_answer_key_is_tracked():
 
 @needs_git
 def test_no_new_file_names_the_media_drive():
-    found = set(_git("grep", "-l", "-F", "-e", DRIVE))
+    found = set(_git("grep", "-l", "-I", "-F", "-e", DRIVE))
     assert found <= DRIVE_PATH_ALLOWED, f"new files name {DRIVE}: {sorted(found - DRIVE_PATH_ALLOWED)}"
 
 

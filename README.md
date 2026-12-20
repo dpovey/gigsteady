@@ -142,8 +142,8 @@ not, jumped 10%. Three rules in `src/gigsteady/edits.py` and `gigsteady eval bou
 Which cuts to stabilise: `gigsteady eval shake <shots.json> --labels <shots.selection.json>` measures each cut's
 shake on the camera source before any render (the buzz, `jitter_rms`, and the handheld wobble, `sway_rms`, in px at
 4K) and reports the rule (stabilise on a buzz of 3 px or more; Dean, 6 Dec 2026) against the editor's calls. `--record
-<song>` adds the song's numbers and calls to `eval/shake_labels.json`, so the line rests on labels from several
-songs;
+<song>` adds the song's numbers and calls to the label file (`eval/shake_labels.json`; a record, see Tests), so the
+line rests on labels from several songs;
 `--summary` pools them. Immigrant Song's 15 CAM A cuts are there: the buzz line separates Dean's 11 stabilise and 4
 leave calls (1.97 px left, 3.55 px stabilised). Wobble is recorded but doesn't decide: he left 21774 alone at 109 px.
 
@@ -171,10 +171,11 @@ uv run pytest                      # unit tests, synthetic clips, ~20 s
 uv run pytest -m footage           # regression tests against the author's footage; they skip unless the media is found
 ```
 
-Tests marked `records` read the author's recorded fixtures (boundary measurements of delivered songs, shot lists,
-prototype motion paths), which are moving from `tests/fixtures` to a private records checkout
-(`$BOTTB_RECORDS/gigsteady/tests/fixtures`), and skip when they are absent; `tests/synthetic/` holds made-up fixtures
-in the same formats, so the rules stay covered without them (`tests/recordpaths.py`).
+Tests marked `records` read the author's records: the recorded fixtures in `tests/fixtures` (boundary measurements of
+delivered songs, shot lists, prototype motion paths) and the shake label file `eval/shake_labels.json`. These are
+moving to a private records checkout (`$BOTTB_RECORDS/gigsteady/<same path>`, see `src/gigsteady/records.py`), and
+the tests skip when they are absent; `tests/synthetic/` holds made-up fixtures in the same formats, so the rules stay
+covered without them.
 
 The footage tests read their media from `GIGSTEADY_MEDIA_SYD26` (folder holding `PHOTOPIT_ROAMING/` and
 `STATIC DESKCAM/`), `GIGSTEADY_MEDIA_BOTTB` (folder holding `Footage/CAM A (Roaming)/`), `GIGSTEADY_PROTO`

@@ -7,9 +7,9 @@ import pytest
 
 from gigsteady.gyro import cache
 from gigsteady.pipeline import Options, analyse
+from gigsteady.records import records_path
 from fixture_io import read_motion
 from media import bottb, proto
-from recordpaths import records_path
 
 SRC = str(bottb("Footage/CAM A (Roaming)/C5691.MP4"))
 PROTO = proto()
