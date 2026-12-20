@@ -4,6 +4,21 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from gigsteady.records import records_expected
+
+
+def pytest_runtest_setup(item):
+    """`@pytest.mark.records(path, ...)`: the test reads the author's records (absolute paths from records_path). Skip
+    it when any is absent (public CI has none). After the cutover, on a machine with the records checkout, a missing
+    record fails instead, so an incomplete copy can't pass as green. Runs after pytest's own skip marks, so a footage
+    test without its media still skips."""
+    for mk in item.iter_markers("records"):
+        gone = [str(p) for p in mk.args if not Path(p).exists()]
+        if gone:
+            if records_expected():
+                pytest.fail(f"record missing from the records checkout: {', '.join(gone)}", pytrace=False)
+            pytest.skip(f"records not on this machine: {', '.join(gone)}")
+
 W, H, BITS = 640, 360, 10
 
 

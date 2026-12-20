@@ -21,16 +21,14 @@ pytestmark = [pytest.mark.footage, pytest.mark.skipif(not Path(SD).exists(), rea
 
 
 def needs_records(*rel: str):
-    """Skip unless every recorded file the test reads (relative to the fixtures folder) is there."""
-    gone = [r for r in rel if not (FIX / r).is_file()]
-    return pytest.mark.skipif(bool(gone), reason=f"recorded fixtures not found under {FIX}: {', '.join(gone)}")
+    """The recorded files the test reads, relative to the fixtures folder (tests/conftest.py checks them)."""
+    return pytest.mark.records(*(FIX / r for r in rel))
 
 
 def proto(name):
     return read_motion(FIX / "proto_paths" / f"{name}.csv")
 
 
-@pytest.mark.records
 @pytest.mark.parametrize("name", [pytest.param(n, marks=needs_records(f"proto_paths/{n}.csv"))
                                   for n in ("SD_unstab_308139", "SD_render8", "SD_render7", "SD_unstab_320904")])
 def test_lock_path_parity(name):
@@ -39,7 +37,6 @@ def test_lock_path_parity(name):
     assert np.abs(r.p[:, :2] * 4 - ref).max() < 0.5
 
 
-@pytest.mark.records
 @pytest.mark.parametrize("name,shots,smoother", [
     pytest.param(n, sh, sm, marks=needs_records(sh, f"proto_paths/{n}.csv"))
     for n, sh, sm in (("PP_rec297197", "v2_photopit_shots.json", "gauss"),

@@ -11,7 +11,7 @@ from gigsteady.eval import shake as S
 IMMIGRANT = "Immigrant Song (Brisbane 2026)"
 SYNTH = Path(__file__).resolve().parents[1] / "synthetic" / "shake_labels.json"
 LABELS = S.default_db()             # the recorded label file (a record: in the records checkout after the cutover)
-needs_labels = pytest.mark.skipif(not LABELS.is_file(), reason=f"recorded label file not found at {LABELS}")
+needs_labels = pytest.mark.records(LABELS)
 
 
 def _path(n, buzz_px=0.0, sway_px=0.0, pan_px_per_frame=0.0, k=4.0):
@@ -84,7 +84,6 @@ def test_summary_on_synthetic_labels_the_rule_agrees_with_every_call():
     assert (db["rule"]["jitter_min"], db["rule"]["sway_min"]) == (S.JITTER_MIN, S.SWAY_MIN)
 
 
-@pytest.mark.records
 @needs_labels
 def test_immigrant_song_labels_are_recorded_beside_the_numbers():
     db = S.load_db(LABELS)
@@ -96,7 +95,6 @@ def test_immigrant_song_labels_are_recorded_beside_the_numbers():
     assert all({"jitter_rms", "sway_rms", "zoom"} <= set(r) for r in song["rows"])
 
 
-@pytest.mark.records
 @needs_labels
 def test_summary_the_rule_agrees_with_every_call():
     """On Immigrant Song, jitter alone separates the calls (1.97 left, 3.55 stabilised). A 100 px wobble line, tried

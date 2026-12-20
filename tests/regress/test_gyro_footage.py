@@ -28,9 +28,8 @@ def test_cache_matches_full_dump():
     assert np.abs(d["imu"][:, 0] - f[:, 0]).max() < 0.05
 
 
-@pytest.mark.records
-@pytest.mark.skipif(not FIX.is_dir(), reason=f"recorded motion paths not found at {FIX}")
-@pytest.mark.parametrize("name,start", [("T1_fused_l1", 13300), ("T3_fused_l1", 15400)])
+@pytest.mark.parametrize("name,start", [pytest.param(n, s, marks=pytest.mark.records(FIX / f"{n}.csv"))
+                                        for n, s in (("T1_fused_l1", 13300), ("T3_fused_l1", 15400))])
 def test_fused_track_parity(name, start):
     a = analyse(SRC, start, 350, Options(mode="track"))
     _, _, ref = read_motion(FIX / f"{name}.csv")

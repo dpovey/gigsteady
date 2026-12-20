@@ -14,8 +14,7 @@ RENDER = Path(os.environ.get("GIGSTEADY_BOUNDARY_RENDER", "/nonexistent-set-GIGS
 
 
 @pytest.mark.footage
-@pytest.mark.records
-@pytest.mark.skipif(not FIX.exists(), reason=f"recorded fixture not found at {FIX}")
+@pytest.mark.records(FIX)
 @pytest.mark.skipif(not RENDER.exists(), reason="set GIGSTEADY_BOUNDARY_RENDER to the song 1 delivery render")
 def test_song1_delivery_fails_only_at_the_through_edit():
     d = json.loads(FIX.read_text())

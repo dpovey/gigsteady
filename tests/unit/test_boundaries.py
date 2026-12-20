@@ -3,7 +3,7 @@
 The synthetic fixture (tests/synthetic/boundaries.json) has one case per rule. The recorded fixtures are measured pair
 rows (scale, inliers) around every overlay boundary of six delivered songs, kept in the records repo: only song 1 at
 3:02.0 (record 38900, x1.098) should fail; song 5's seven wide/tight cuts are deliberate (x0.42-0.52, x2.3-2.4) and
-no other boundary steps. Those tests carry the `records` marker and skip when the records are absent."""
+no other boundary steps. Those tests carry the `records` marker (tests/conftest.py)."""
 import json
 import subprocess
 from pathlib import Path
@@ -45,8 +45,7 @@ def test_synthetic_deliberate_wide_tight_cuts_are_same_picture_but_pass():
 
 
 @pytest.mark.parametrize("song", ["song1", "song2", "song3", "song4", "song5", "song6"])
-@pytest.mark.records
-@pytest.mark.skipif(not FIX.is_dir(), reason=f"recorded boundary fixtures not found at {FIX}")
+@pytest.mark.records(FIX)
 def test_six_deliveries(song):
     d, pairs = load(song)
     rows = bd.check(pairs, d["record_in"], d["overlays"])
@@ -58,8 +57,7 @@ def test_six_deliveries(song):
         assert fails == []
 
 
-@pytest.mark.records
-@pytest.mark.skipif(not FIX.is_dir(), reason=f"recorded boundary fixtures not found at {FIX}")
+@pytest.mark.records(FIX / "song5.json")
 def test_deliberate_wide_tight_cuts_are_same_picture_but_pass():
     d, pairs = load("song5")
     big = [r for r in bd.check(pairs, d["record_in"], d["overlays"]) if r["same_picture"] and r["step"]

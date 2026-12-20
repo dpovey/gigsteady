@@ -108,3 +108,43 @@ def test_after_cutover_a_stale_in_repo_copy_raises_and_a_link_is_fine(tmp_path, 
     (tmp_path / "repo/tests/fixtures").symlink_to(tmp_path)          # a link to somewhere else is stale too
     with pytest.raises(rp.StaleRecordsCopy):
         rp.records_path("tests/fixtures/boundaries")
+
+
+def test_records_are_expected_only_after_cutover_with_a_records_checkout(tmp_path, monkeypatch):
+    monkeypatch.setattr(rp, "RECORDS_CUTOVER", False)
+    monkeypatch.setenv("BOTTB_RECORDS", str(tmp_path / "rec"))
+    monkeypatch.delenv("RECORDS_CUTOVER", raising=False)
+    (tmp_path / "rec/gigsteady").mkdir(parents=True)
+    assert not rp.records_expected()                                 # before cutover: in-repo, never expected
+    monkeypatch.setenv("RECORDS_CUTOVER", "1")
+    assert rp.records_expected()
+    monkeypatch.setenv("BOTTB_RECORDS", str(tmp_path / "none"))
+    assert not rp.records_expected()                                 # public CI: no records checkout, tests skip
+
+
+def test_link_makes_absent_paths_links_and_touches_nothing_else(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDS_CUTOVER", "1")
+    monkeypatch.setenv("BOTTB_RECORDS", str(tmp_path / "rec"))
+    monkeypatch.setattr(rp, "REPO", tmp_path / "repo")
+    rec = tmp_path / "rec/gigsteady"
+    (rec / "tests/fixtures").mkdir(parents=True)
+    (rec / "eval").mkdir()
+    (rec / "eval/shake_labels.json").write_text("{}")
+    (tmp_path / "repo/tests").mkdir(parents=True)
+    assert rp.main(["--link"]) == 0
+    for rel in rp.MOVED:
+        legacy = tmp_path / "repo" / rel
+        assert legacy.is_symlink() and os.path.realpath(legacy) == os.path.realpath(rec / rel)
+    assert rp.link_all() == [f"{rel}\tlinked" for rel in rp.MOVED]   # a second run changes nothing
+    assert rp.main([]) == 0                                          # status: both present
+    (tmp_path / "repo/eval/shake_labels.json").unlink()
+    (tmp_path / "repo/eval/shake_labels.json").write_text("{}")      # a real file left in place is reported, kept
+    assert rp.main(["--link"]) == 1
+    assert (tmp_path / "repo/eval/shake_labels.json").read_text() == "{}"
+    assert rp.main([]) == 1                                          # status: stale copy
+
+
+def test_link_refuses_before_cutover(monkeypatch):
+    monkeypatch.setattr(rp, "RECORDS_CUTOVER", False)
+    monkeypatch.delenv("RECORDS_CUTOVER", raising=False)
+    assert rp.main(["--link"]) == 1

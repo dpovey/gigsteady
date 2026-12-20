@@ -33,6 +33,6 @@ packages = ["src/gigsteady"]
 testpaths = ["tests"]
 markers = [
     "footage: needs the sample media (set GIGSTEADY_MEDIA_BOTTB / GIGSTEADY_MEDIA_SYD26, see tests/regress/media.py); slow",
-    "records: needs the author's recorded fixtures (records repo, see src/gigsteady/records.py); skips when absent",
+    "records(path, ...): reads the author's records at these paths (src/gigsteady/records.py); skips when absent, fails after the cutover where the records checkout exists",
 ]
 addopts = "-m 'not footage'"
