@@ -60,13 +60,14 @@ class Options:
 
 
 def check_disk(out: Path, n_frames: int, clip) -> None:
-    """Refuse a write that would leave the boot disk under 25 GB free."""
+    """Refuse a write that doesn't fit, or that would leave the boot disk under BOOT_DISK_MIN_GB free."""
     est = n_frames / float(clip.fps) / 60 * PRORES_HQ_GB_PER_MIN_4K * (clip.width * clip.height) / (3840 * 2160)
-    out_dev = os.stat(out.parent).st_dev
-    if out_dev == os.stat("/System/Volumes/Data").st_dev or out_dev == os.stat("/").st_dev:
-        free = shutil.disk_usage("/System/Volumes/Data").free / 1e9
-        if free - est < BOOT_DISK_MIN_GB:
-            raise RuntimeError(f"writing ~{est:.1f} GB to the boot disk would leave {free - est:.0f} GB (< 25 GB)")
+    free = shutil.disk_usage(out.parent).free / 1e9
+    boot = os.stat(out.parent).st_dev in {os.stat(p).st_dev for p in ("/", "/System/Volumes/Data") if os.path.exists(p)}
+    floor = BOOT_DISK_MIN_GB if boot else 0.0
+    if free - est < floor:
+        where = "the boot disk" if boot else str(out.parent)
+        raise RuntimeError(f"writing ~{est:.1f} GB to {where} would leave {free - est:.0f} GB (< {floor:.0f} GB)")
 
 
 def analyse(src: str, start: int, n: int, opt: Options) -> dict:

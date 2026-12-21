@@ -30,7 +30,7 @@ only). The render must be look off (the CDL prediction has no look) and start at
 usage: gigsteady eval overlays <job> --grade-render <render> --record-in N --state <place state> [--apply-list <list>]
                                [--only NAME ...] [--frames 3] [--out <dir>]
        writes overlay_grade.json (default <job>/report); exit 1 when an overlay fails, 2 when nothing was checked.
-Check the weakest locks first, e.g. --only A_rec23875 A_rec24528 on Immigrant Song.
+Check the weakest locks first, e.g. --only A_rec23875 A_rec24528.
 """
 from __future__ import annotations
 

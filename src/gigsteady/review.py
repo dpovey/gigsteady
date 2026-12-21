@@ -1,4 +1,4 @@
-"""Blinded review pages (see the labelling rules in ~/src/personal/CLAUDE.md).
+"""Blinded review pages: random order, neutral ids, sides drawn at random, hidden repeats and controls.
 
 Two kinds:
 - single: one job's results, original | stabilised. "Would you use this stabilised version in the cut?"

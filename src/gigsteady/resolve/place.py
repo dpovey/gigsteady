@@ -18,7 +18,7 @@ run (raise Mismatch). Everything created is recorded in the job's state file as 
 Resolve 21.1 facts relied on: AddTrack only adds at the top; AppendToTimeline's endFrame is exclusive and it places
 on the current timeline; AddTrack/ImportMedia/AppendToTimeline can clear In/Out and move the playhead (saved and
 restored); GetIsTrackEnabled/GetIsTrackLocked read False on a timeline that isn't the current one (read them while it
-is); CopyGrades returns without carrying a node's CDL (9 of 9 graded overlays on Immigrant Song, the third release in
+is); CopyGrades returns without carrying a node's CDL (9 of 9 graded overlays on one song, the third song in
 a row), so the CDL is always set with TimelineItem.SetCDL from the original's GetCDL and read back.
 
 Two kinds of original need more than CopyGrades (grade_route):
@@ -144,7 +144,7 @@ _IDENTITY_KEY = ((1.0, 1.0, 1.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (1.0,))
 def has_cdl(c) -> bool:
     """A node CDL worth setting: present and not identity. GetCDL on an empty node returns a truthy identity dict, and
     SetCDL of that identity adds a "Saturation, Hue & Lum Mix" tool the original doesn't have, so check_tools then
-    stops the run (Uptown Funk, 2026-12-06: all five overlays over ungraded V1 cuts)."""
+    stops the run (seen on all five overlays over ungraded V1 cuts)."""
     return _cdl_key(c) not in (None, _IDENTITY_KEY)
 
 
@@ -175,7 +175,7 @@ def lut_diff(og, ng, n: int) -> list[int]:
 
 def tools_diff(og, ng, n: int) -> list[int]:
     """Nodes 1..n whose tools differ, ignoring order, where both graphs can say (NodeGraph.GetToolsInNode, Resolve
-    21.2+). Same comparison as bottb's place_main.py grade()."""
+    21.2+)."""
     a, b = getattr(og, "GetToolsInNode", None), getattr(ng, "GetToolsInNode", None)
     if not (callable(a) and callable(b)):
         return []
@@ -186,10 +186,9 @@ def tools_diff(og, ng, n: int) -> list[int]:
 def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tuple[str, str]:
     """The original's grade onto the overlay: CopyGrades for the node structure, LUTs and everything a CDL doesn't
     hold, then SetCDL from the original's GetCDL on every node that has one, whatever CopyGrades did, then every
-    compared node's CDL read back. CopyGrades dropped the CDL on 9 of 9 graded overlays on Immigrant Song, after
-    6 of 6 on Drops of Jupiter and Dumb Things, so the CDL is always set rather than repaired after a failure.
-    There is no CDL-only route that skips CopyGrades (Dean, 2026-12-06): a node's Primaries hold more than its CDL
-    (contrast, temperature, ...), which only CopyGrades carries. Same rule and order as bottb's place_main.py grade().
+    compared node's CDL read back. CopyGrades dropped the CDL on every graded overlay on three songs in a row (21 of 21), so the CDL is always
+    set rather than repaired after a failure. There is no CDL-only route that skips CopyGrades: a node's Primaries
+    hold more than its CDL (contrast, temperature, ...), which only CopyGrades carries.
 
     CopyGrades returning False stops the run, except on the node1 route; SetCDL is accepted unless it returns False.
     Node count and LUTs are read back after CopyGrades, CDLs after SetCDL, and last (where readable) each node's tools,

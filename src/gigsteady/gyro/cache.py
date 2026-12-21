@@ -21,14 +21,22 @@ PAD_MS = 2_000
 COLS = {"imu": 7, "ibis": 6, "frames": 4}
 FOCAL = {"focal": 2}      # optional: see above
 _focal_ok: dict[str, bool] = {}   # per gs-gyro binary, asked once per process
-REPO = Path(__file__).resolve().parents[3]
+PACKAGED = Path(__file__).resolve().parents[1] / "_bin" / "gs-gyro"       # shipped in the wheel (hatch_build.py)
+CHECKOUT = Path(__file__).resolve().parents[3] / "rust/gs-gyro/target/release/gs-gyro"   # a source checkout
 
 
 def gs_gyro() -> Path:
-    p = Path(os.environ.get("GIGSTEADY_GS_GYRO", REPO / "rust/gs-gyro/target/release/gs-gyro"))
-    if not p.exists():
-        raise FileNotFoundError(f"{p} not built: cargo build --release in rust/gs-gyro")
-    return p
+    """The gs-gyro binary: $GIGSTEADY_GS_GYRO, else the one in the installed package, else the checkout's build."""
+    if "GIGSTEADY_GS_GYRO" in os.environ:
+        p = Path(os.environ["GIGSTEADY_GS_GYRO"])
+        if not p.exists():
+            raise FileNotFoundError(f"GIGSTEADY_GS_GYRO={p} does not exist")
+        return p
+    for p in (PACKAGED, CHECKOUT):
+        if p.exists():
+            return p
+    raise FileNotFoundError("the gyro reader gs-gyro is missing: this install has no gs-gyro binary. In a source "
+                            "checkout, run cargo build --release in rust/gs-gyro; or set GIGSTEADY_GS_GYRO")
 
 
 def cache_dir(src: str) -> Path:

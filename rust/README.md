@@ -1,7 +1,8 @@
 # rust/
 
-- `gs-gyro/`: dumps Sony rtmd motion metadata (IMU, IBIS tables, frame timing) for a time range. Build with
-  `cargo build --release -j 4` in `gs-gyro/`. gigsteady calls it through `src/gigsteady/gyro/cache.py`.
+- `gs-gyro/`: dumps Sony rtmd motion metadata (IMU, IBIS tables, frame timing) for a time range. Built into the wheel
+  by `hatch_build.py` (as `gigsteady/_bin/gs-gyro`); in a source checkout, build it with `cargo build --release -j 4`
+  in `gs-gyro/`. gigsteady calls it through `src/gigsteady/gyro/cache.py`.
 - `vendor/telemetry-parser/`: telemetry-parser (MIT OR Apache-2.0, by Adrian Eddy) at the revision in
   `UPSTREAM_REV`, with one patch, `telemetry-parser-time-range.patch`. It adds `InputOptions.time_range_ms`: the
   Sony MP4 parser skips rtmd samples outside the range before reading them. Without it the library keeps every

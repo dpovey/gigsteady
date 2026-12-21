@@ -18,11 +18,11 @@ editor's zoom on the cut, because a 1.5x crop shows shake 1.5x larger.
   travel_fw     net sigma-12 displacement over the cut, frame widths
   l1_corr_max   the largest correction the L1 planner applies at crop 1.10 (px at 4K)
 
-The rule (Dean, 2026-12-06): stabilise when jitter_rms >= JITTER_MIN (3 px). There is no wobble line: sway_rms is
-measured and recorded but doesn't decide, and slow pans and travel never count. On Immigrant Song the 11 cuts Dean
-stabilised are exactly those at jitter >= 3 px (the gap is 1.97 -> 3.55), and he left 21774 alone at sway 109 px,
-jitter 0.96 px, which a 100 px wobble line would have stabilised. The 3 px line still rests on that one song's gap, so
-every song with the editor's calls is recorded in the label file (``--record``), and ``--labels`` reports where the
+The rule: stabilise when jitter_rms >= JITTER_MIN (3 px). There is no wobble line: sway_rms is measured and recorded
+but doesn't decide, and slow pans and travel never count. On the first labelled song the 11 cuts the editor stabilised
+are exactly those at jitter >= 3 px (the gap is 1.97 -> 3.55), and a cut left alone at sway 109 px, jitter 0.96 px,
+would have been stabilised by a 100 px wobble line. The 3 px line still rests on that one song's gap, so every song
+with the editor's calls is recorded in the label file (``--record``), and ``--labels`` reports where the
 rule and the calls disagree. ``--sway N`` tries a wobble line against the labels; it is off by default.
 
 usage: gigsteady eval shake <shots.json> [--out shake.csv] [--labels <calls>] [--jitter 3] [--sway N]
@@ -52,7 +52,7 @@ from ..records import records_path
 
 HANDLES = 25
 JITTER_MIN = 3.0           # px rms at 4K
-SWAY_MIN = None            # no wobble line (Dean, 2026-12-06); a number tries one, px rms at 4K
+SWAY_MIN = None            # no wobble line; a number tries one, px rms at 4K
 HALF_DIAG_4K = float(np.hypot(1920, 1080))
 CALLS = ("stabilise", "leave")
 COLUMNS = ("name", "in", "out", "frames", "zoom", "jitter_rms", "jitter_p95", "jitter_hf", "sway_rms", "pan_fw_s_p90",
@@ -251,7 +251,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", type=Path, help="CSV of the measurements (a .json beside it holds the rows and calls)")
     ap.add_argument("--labels", type=Path, help="the editor's calls: shots.selection.json or {name: call}")
     ap.add_argument("--jitter", type=float, default=JITTER_MIN)
-    ap.add_argument("--sway", type=float, default=SWAY_MIN, help="try a wobble line (off by default: Dean, 2026-12-06)")
+    ap.add_argument("--sway", type=float, default=SWAY_MIN, help="try a wobble line (off by default)")
     ap.add_argument("--from-csv", type=Path, help="take the metrics from an earlier shake CSV instead of measuring")
     ap.add_argument("--record", metavar="SONG", help="write this song's rows and calls into the label file")
     ap.add_argument("--db", type=Path, help="the label file (default: eval/shake_labels.json, see gigsteady.records)")
