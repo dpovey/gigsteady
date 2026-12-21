@@ -105,8 +105,8 @@ camera file (`gyro/calib.py`, `<job>/gyro_cal/<file stem>_<hash>.json`). A shot'
 and above, not 0.5. Below that, the job calibration is used, and when picture steps differ from it by more than
 20 px (95th percentile, 4K) the path is the gyro's alone; under that it is fused on the job calibration (A_rec107240
 fused at 17 px, close to the line, so the QC check is what guards it). The job calibration's offset is the
-calibrating shots' median, searched only +-6 ms per shot. It assumes one focal length per camera file (a zoom
-moved between shots isn't detected yet). Without a job calibration (standalone `stabilise`, `eval shake`), a shot
+calibrating shots' median, searched only +-6 ms per shot. It assumed one focal length per camera file;
+0.1.5 scales it (below). Without a job calibration (standalone `stabilise`, `eval shake`), a shot
 whose own fit is R2 0.5-0.8 now runs on the picture alone and loses gyro fill on strobe steps. When a camera file's
 calibration changes (a well-tracked shot added), every shot from that file re-runs on resume. Reports carry `gyro_cal`, `disagree_p95_4k` and
 `held_blur_frames`. `gigsteady eval gyro-cross <job>` is the QC check. WYWY analysis rerun with 0.1.4
@@ -128,6 +128,24 @@ with the performer as shot (A_rec109474 held content 29 → 30 px) and only the 
 
 Fix 3 (motion-blur-aware planning) is not built. Once the path follows the camera, the blur matches the motion
 again (held-blur frames 18% → 1% on A_rec107240), so the QC gate on `held_blur_frac` covers it for now.
+
+**Focal length (fixed in 0.1.5):** a zoom lens moved between shots made the job calibration wrong, because the same
+camera turn moves the picture in proportion to the focal length. A calibration from 68 mm shots over-corrected 25 mm
+shots, and pooling shots at different focal lengths fitted none of them. The calibration now carries the focal length
+it was made at, and its pitch and yaw part is scaled per step to the shot's (`gyro/calib.py`). Checked on one FX3 file
+(15 shots, 25-68 mm, picture steps against the calibrated gyro):
+
+| | 0.1.4 | 0.1.5 |
+|---|---|---|
+| pooled fit over 9 shots at 25-68 mm, R2 of dx / dy | 0.59 / 0.52 | 0.93 / 0.93 |
+| 68 mm calibration used on four 25 mm shots, R2 | -1.2 to -9.3 | 0.78 to 0.95 |
+| a 25 mm shot that needs the job calibration, disagreement p95 | 55 px (gyro-only, wrong scale) | 8 px (fused) |
+| 68 mm shots on a 68 mm calibration | | unchanged |
+
+Not settled: scaling while the lens is zooming. The picture tracker matches few steps then, so only 16 could be
+compared (R2 -1.1 not scaled, 0.2 scaled). A shot's own fit still takes one focal length for the whole shot.
+The focal length comes from `gs-gyro`: rebuild it. With an older build, or a calibration file from before 0.1.5,
+nothing is scaled and a message says so when the build is the cause. Cached gyro chunks are read again once.
 
 The calibration pass decodes every shot once more. The WYWY analysis batch took 842 s for 6 shots at
 `--jobs 3`, against about 60 s analysis per shot before, measured while other jobs shared the CPU.

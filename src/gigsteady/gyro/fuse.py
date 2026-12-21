@@ -7,7 +7,7 @@
    matched steps (correlation >= 0.6). M absorbs axis orientation, focal length and pixel pitch. IBIS is essential
    on IBIS-on footage: gyro alone explained R2 0.50/0.34 of dx/dy, gyro + IBIS 0.90/0.85. A shot's own fit is
    trusted at R2 >= 0.8 (R2_OWN). Below that, a job calibration of the same camera file (calib.py) is used when
-   there is one; with none, the gyro is not used.
+   there is one, scaled to the shot's focal length (calib.predict); with none, the gyro is not used.
    With the job calibration, the picture is checked against the camera: when picture steps differ from the gyro's by
    more than DISAGREE_4K px (95th percentile), the picture is following a performer (a close-up), and the path is
    the gyro's alone ("gyro-only"). Fusing would take the slow part from the performer and the fast part from the
@@ -17,6 +17,7 @@
    drift), the gyro the fast part (exact at high frequency, blind to light), crossover 4 frames. Steps the picture
    couldn't match (strobe, blackout, light jump) come from the gyro.
 """
+import subprocess
 from fractions import Fraction
 
 import numpy as np
@@ -82,6 +83,18 @@ def window(src: str, start: int, n: int, fps: Fraction):
     return t, g, dI, (start + np.arange(n)) / fpsf
 
 
+def focal_mm(src: str, start: int, n: int, fps: Fraction) -> np.ndarray | None:
+    """Lens focal length per frame (n,), mm, or None when the file doesn't give it."""
+    ms = 1000.0 / float(fps)
+    try:
+        a = cache.load(src, (start - 1) * ms, (start + n + 1) * ms).get("focal")
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if a is None or not len(a):
+        return None
+    return np.interp(np.arange(n), np.round(a[:, 0] / ms) - start, a[:, 1])
+
+
 def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4.0, cal=None, px_4k: float = 4.0):
     """A fuse_steps callable for track.analyse_track. cal: the job calibration for this file (calib.load: M and
     offset), or None. px_4k: 4K px per analysis px (analysis is 960 wide)."""
@@ -106,8 +119,11 @@ def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4
             G = np.column_stack([X, *extra, np.ones(len(X))]) @ M
             rep["gyro_cal"] = "shot"
         elif cal is not None and cal.M.shape[0] == 3 + (3 if dI is not None else 0):
-            from .calib import fixed_offset
-            off, G, r2j = fixed_offset(t, g, frame_t, dI, cal.M, Y, ok, centre=cal.offset)
+            from .calib import fixed_offset, focal_ratio
+            s = focal_ratio(src, start, n, fps, cal.f_ref)
+            off, G, r2j = fixed_offset(t, g, frame_t, dI, cal.M, Y, ok, centre=cal.offset, s=s)
+            if s is not None:
+                rep["focal_ratio"] = [round(float(s.min()), 3), round(float(s.max()), 3)]
             rep.update({"gyro_cal": "job", "r2_job": round(float(r2j), 3), "offset_ms": round(float(off) * 1000, 1)})
         elif cal is not None:
             return steps, {**rep, "gyro": "rejected", "gyro_cal": "mismatch: IBIS data differs from the job's"}

@@ -164,3 +164,113 @@ def test_held_blur_counts_smeared_frames_held_still(monkeypatch):
     p[:, 0] = -np.cumsum(sp[:, 0])                   # the output holds that content still
     r = pipeline.held_blur("x", 0, n, 25, {"picture": sp, "p": p}, 4.0)
     assert r["exposure_frac"] == 0.5 and sum(r["held_blur_steps"]) == 5
+
+
+# the calibration at 50 mm; a corner-referenced roll (row 3) moves dx, dy by the same amount at any focal length
+M_50 = np.array([[0.0, 40.0, 0.0], [-40.0, 0.0, 0.0], [4.0, -8.0, 0.0175]])
+
+
+def _at(X, f):
+    """Image steps of a camera with M_50, at focal length f (scalar or per step)."""
+    s = (np.ones(len(X)) * f / 50.0)[:, None]
+    return np.column_stack([(X[:, :2] @ M_50[:2, :2]) * s, np.zeros(len(X))]) + X[:, [2]] * M_50[2]
+
+
+def _shot(seed, f, focal=True, noise=0.02):
+    rng, t, g, frame_t, X = _synthetic(seed)
+    Y = _at(X, f) + rng.normal(0, noise, (len(X), 3)) * [1, 1, 0.01] + [0.4, -0.2, 0.0]
+    fit = {"r2": 0.95, "offset": 0.02, "steps": len(X), "ibis": False, "A": X.tolist(), "Y": Y.tolist(),
+           "focal": (np.ones(len(X)) * f).tolist() if focal else None}
+    return fit, (t, g, frame_t, X, Y)
+
+
+def test_pool_brings_shots_of_different_focal_lengths_together():
+    from gigsteady.gyro import calib
+    cal = calib.pool({"wide": _shot(0, 25.0)[0], "mid": _shot(1, 50.0)[0], "long": _shot(2, 70.0)[0]})
+    assert cal["f_ref"] == 50.0 and cal["focal_range"] == [25.0, 70.0]
+    assert np.allclose(np.array(cal["M"])[:, :2], M_50[:, :2], atol=0.2) and min(cal["r2"]) > 0.99
+
+
+def test_pool_at_one_focal_length_is_unchanged_by_it():
+    from gigsteady.gyro import calib
+    a = calib.pool({"a": _shot(0, 68.0)[0], "b": _shot(1, 68.0)[0]})
+    b = calib.pool({"a": _shot(0, 68.0, focal=False)[0], "b": _shot(1, 68.0, focal=False)[0]})
+    assert np.allclose(a["M"], b["M"], rtol=1e-12, atol=1e-12) and a["f_ref"] == 68.0 and b["f_ref"] is None
+
+
+def test_pool_without_every_focal_length_does_not_scale():
+    from gigsteady.gyro import calib
+    cal = calib.pool({"a": _shot(0, 50.0)[0], "b": _shot(1, 50.0, focal=False)[0]})
+    assert cal["f_ref"] is None and cal["focal_range"] is None
+
+
+@pytest.mark.parametrize("f", [25.0, np.linspace(30.0, 70.0, 249)])    # another focal length; a zoom during the shot
+def test_job_calibration_is_scaled_to_the_shots_focal_length(f):
+    from gigsteady.gyro import calib
+    _, (t, g, frame_t, X, Y) = _shot(3, f)
+    ok = np.ones(len(Y), bool)
+    _, _, r2_plain = calib.fixed_offset(t, g, frame_t, None, M_50, Y, ok, centre=0.02)
+    _, G, r2 = calib.fixed_offset(t, g, frame_t, None, M_50, Y, ok, centre=0.02, s=np.ones(len(Y)) * f / 50.0)
+    assert r2 > 0.99 and r2 > r2_plain + 0.01 and np.abs(G - Y)[:, :2].max() < 0.2
+
+
+def test_fuser_scales_the_job_calibration_and_reports_it(monkeypatch):
+    from gigsteady.gyro import calib, fuse
+    _, (t, g, frame_t, X, Y) = _shot(3, 25.0)
+    pic = Y + np.random.default_rng(9).normal(0, 5, Y.shape) * [1, 1, 0]        # a performer: the own fit is poor
+    steps = np.vstack([[0, 0, 0, 1.0], np.column_stack([pic, np.ones(len(pic))])])
+    monkeypatch.setattr(fuse, "window", lambda *a: (t, g, None, frame_t))
+    monkeypatch.setattr(calib, "focal_mm", lambda src, start, n, fps: np.full(n, 25.0))
+    move = lambda out: np.std(out[1:, :2] - Y[:, :2])                            # noqa: E731 (left after the true motion)
+    out, rep = fuse.gyro_fuser("x", 0, len(steps), 25, cal=calib.Cal(M_50, 0.02, 50.0))(steps, np.ones(len(steps)))
+    old, rep_old = fuse.gyro_fuser("x", 0, len(steps), 25, cal=calib.Cal(M_50, 0.02))(steps, np.ones(len(steps)))
+    assert rep["gyro"] == "gyro-only" and rep["focal_ratio"] == [0.5, 0.5] and "focal_ratio" not in rep_old
+    _, G, _ = calib.fixed_offset(t, g, frame_t, None, M_50, pic, np.ones(len(pic), bool), centre=0.02, s=np.full(len(pic), 0.5))
+    assert np.allclose(out[1:, :3], G) and move(out) < 0.5 * move(old)
+
+
+def test_load_reads_f_ref_and_accepts_files_without_it(tmp_path):
+    import json
+    from gigsteady.gyro import calib
+    src = tmp_path / "clip.mp4"
+    src.write_bytes(b"")
+    f = tmp_path / "cal.json"
+    for extra, want in (({"f_ref": 68.0}, 68.0), ({}, None), ({"f_ref": None}, None)):
+        f.write_text(json.dumps({str(src): {"M": M_TRUE.tolist(), "offset": 0.02, **extra}}))
+        assert calib.load(f, str(src)).f_ref == want
+
+
+FAKE_GS_GYRO = """#!/bin/sh
+for e in imu:7 ibis:6 frames:4 {focal}; do
+  python3 -c "import struct,sys;sys.stdout.buffer.write(struct.pack('<d',40.0)+struct.pack('<d',35.0)*(${{e#*:}}-1))" > "$2.${{e%:*}}"
+done
+echo x >> {log}
+"""
+
+
+def _fake_reader(tmp_path, monkeypatch, focal):
+    from gigsteady.gyro import cache
+    exe, log = tmp_path / f"gs{int(focal)}", tmp_path / f"log{int(focal)}"
+    exe.write_text(FAKE_GS_GYRO.format(focal="focal:2" if focal else "", log=log))
+    exe.chmod(0o755)
+    monkeypatch.setenv("GIGSTEADY_GS_GYRO", str(exe))
+    monkeypatch.setenv("GIGSTEADY_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(cache, "_no_focal", set())
+    return lambda: len(log.read_text().split()) if log.exists() else 0
+
+
+def test_cache_without_focal_length_is_filled_in_once_the_reader_gives_it(tmp_path, monkeypatch):
+    from gigsteady.gyro import cache, fuse
+    src = tmp_path / "clip.mp4"
+    src.write_bytes(b"")
+    runs = _fake_reader(tmp_path, monkeypatch, focal=False)
+    for _ in range(3):
+        d = cache.load(str(src), 0, 1000)
+    assert len(d["imu"]) == 1 and len(d["focal"]) == 0 and runs() == 1           # an old reader is not asked again
+    assert fuse.focal_mm(str(src), 0, 5, 25) is None
+    monkeypatch.setenv("GIGSTEADY_GS_GYRO", str(tmp_path / "missing"))           # nor needed for what is cached
+    assert len(cache.load(str(src), 0, 1000)["imu"]) == 1
+    runs = _fake_reader(tmp_path, monkeypatch, focal=True)
+    assert np.allclose(fuse.focal_mm(str(src), 0, 5, 25), 35.0) and runs() == 1
+    cache.load(str(src), 0, 1000)
+    assert runs() == 1 and not [f for f in (tmp_path / "cache").rglob("*") if ".tmp" in f.name]

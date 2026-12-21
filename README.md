@@ -47,7 +47,8 @@ gigsteady review single job_dir --out review/                         # blinded 
 `--no-gyro`, `--cpu`.
 Every output gets a `.json` report (mode, crop, de-blur stats, handles used) and a `.csv` of the per-frame correction.
 
-On Sony gyro footage, `batch` first calibrates the gyro once per camera file from the shots that track well, and
+On Sony gyro footage, `batch` first calibrates the gyro once per camera file from the shots that track well (scaled to
+each shot's focal length), and
 writes `job_dir/gyro_cal/<file stem>_<hash>.json` (`--gyro-cal` passes one to `stabilise`; `batch --gyro-cal-from
 <earlier job>` reuses an earlier job's calibrations, so a re-render of one or two shots isn't calibrated on them alone). A close-up whose picture
 follows a performer instead of the camera is then stabilised on the gyro alone (`"gyro": "gyro-only"` in the report).

@@ -71,7 +71,8 @@ def check(d: dict, cal: "calib.Cal") -> dict:
     rep, px = d["rep"], d["px"]
     t, gy, dI, frame_t = window(rep["src"], rep["start"], rep["frames"], d["fps"])
     Y, ok = d["sp"][1:, :3], np.where(d["good"], d["corr"], 0.0)[1:] >= 0.6
-    _, G, r2 = calib.fixed_offset(t, gy, frame_t, dI, cal.M, Y, ok, centre=cal.offset)
+    _, G, r2 = calib.fixed_offset(t, gy, frame_t, dI, cal.M, Y, ok, centre=cal.offset,
+                                    s=calib.focal_ratio(rep["src"], rep["start"], rep["frames"], d["fps"], cal.f_ref))
     true = np.vstack([[0, 0], np.cumsum(G[:, :2], 0)]) * px
     pic = np.vstack([[0, 0], np.cumsum(Y[:, :2], 0)]) * px
     a, b = rep["handle_in"], rep["handle_in"] + rep["out"] - rep["in"]
@@ -141,7 +142,7 @@ def main(argv: list[str]) -> int:
             if pooled is None:
                 print(f"{Path(src).name}: no shot calibrates the gyro (own R2 >= {calib.MIN_R2}); not checked")
                 continue
-            cal = calib.Cal(np.array(pooled["M"]), pooled["offset"])
+            cal = calib.Cal(np.array(pooled["M"]), pooled["offset"], pooled["f_ref"])
             print(f"{Path(src).name}: truth pooled from {pooled['shots']}, r2 {pooled['r2']}")
         else:
             print(f"{Path(src).name}: truth from {label}")

@@ -3,12 +3,13 @@
 //   <prefix>.ibis   f64 rows [frame_ts_ms, table, t, x, y, z]  Sony IBIS tables per frame: table 1 = imager shift
 //                   (e40f; x, y [nm]), table 2 = shift + roll (e450; z = roll angle / scale)
 //   <prefix>.frames f64 rows [frame_ts_ms, exposure_ms, readout_ms, first_frame_ts_ms]  (NaN if missing)
+//   <prefix>.focal  f64 rows [frame_ts_ms, focal_mm]  lens focal length per frame (e410 z; no row if missing)
 // Usage: gs-gyro <video> <prefix> [--range <t0_ms> <t1_ms>] [--orientation XYZ]
 // Ported from pit-stabilise/vendor/gyrodump. Without --range it parses the whole file, which holds every frame's
 // metadata in memory (~24 GB for a 100-min FX30 file): gigsteady always passes a range.
 use std::io::Write;
 use std::sync::{atomic::AtomicBool, Arc};
-use telemetry_parser::tags_impl::{GetWithType, GroupId, TagId, TimeVector3};
+use telemetry_parser::tags_impl::{GetWithType, GroupId, TagId, TimeVector3, Vector3};
 use telemetry_parser::{util, Input, InputOptions};
 
 fn write_row(out: &mut impl Write, row: &[f64]) {
@@ -58,7 +59,8 @@ fn main() {
 
     let mut ibis = std::io::BufWriter::new(std::fs::File::create(format!("{prefix}.ibis")).unwrap());
     let mut frames = std::io::BufWriter::new(std::fs::File::create(format!("{prefix}.frames")).unwrap());
-    let (mut n_ibis, mut n_frames) = (0usize, 0usize);
+    let mut focal = std::io::BufWriter::new(std::fs::File::create(format!("{prefix}.focal")).unwrap());
+    let (mut n_ibis, mut n_frames, mut n_focal) = (0usize, 0usize, 0usize);
     if let Some(samples) = input.samples.as_ref() {
         for info in samples {
             let Some(map) = info.tag_map.as_ref() else { continue };
@@ -71,6 +73,13 @@ fn main() {
                     }
                 }
             }
+            if let Some(m) = map.get(&GroupId::LensOSS) {
+                let v: Option<&Vector3<i32>> = m.get_t(TagId::Unknown(0xe410));
+                if let Some(v) = v.filter(|v| v.z > 0) {
+                    write_row(&mut focal, &[info.timestamp_ms, v.z as f64 / 1e6]);
+                    n_focal += 1;
+                }
+            }
             if let Some(m) = map.get(&GroupId::Imager) {
                 let g = |id: TagId| -> f64 { let v: Option<&f64> = m.get_t(id); v.copied().unwrap_or(f64::NAN) };
                 write_row(&mut frames, &[info.timestamp_ms, g(TagId::ExposureTime), g(TagId::FrameReadoutTime), g(TagId::FirstFrameTimestamp)]);
@@ -80,5 +89,6 @@ fn main() {
     }
     ibis.flush().unwrap();
     frames.flush().unwrap();
-    eprintln!("samples: {}  ibis rows: {}  frame rows: {}", imu.len(), n_ibis, n_frames);
+    focal.flush().unwrap();
+    eprintln!("samples: {}  ibis rows: {}  frame rows: {}  focal rows: {}", imu.len(), n_ibis, n_frames, n_focal);
 }
