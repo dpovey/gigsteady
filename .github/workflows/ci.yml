@@ -7,7 +7,7 @@ on:
 
 jobs:
   test:
-    runs-on: macos-14          # Apple Silicon: the only platform gigsteady supports
+    runs-on: macos-latest      # Apple Silicon: the only platform gigsteady supports
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
