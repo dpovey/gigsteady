@@ -5,7 +5,7 @@ is bounded: ~1 GB peak on the 100-min FX30 file (fixed header/footer buffers), w
 24 GB. Each chunk is dumped with 2 s of overlap and trimmed to its own span, so chunks join without duplicates.
 A shot only fills the chunks it needs. Chunk files: <cache>/<stem>-<size>-<mtime>/<k>.{imu,ibis,frames,focal}
 (f64 rows; layouts in rust/gs-gyro/src/main.rs). focal (0.1.5) is a file of its own, so older versions sharing the
-cache still read theirs; a chunk cached without it is dumped again. A gs-gyro built before it gives no focal
+cache still read theirs; a chunk cached without it gets that file added. A gs-gyro built before it gives no focal
 length: load() then returns no focal rows, and the gyro is used without it.
 """
 import os
@@ -20,7 +20,7 @@ CHUNK_MS = 120_000
 PAD_MS = 2_000
 COLS = {"imu": 7, "ibis": 6, "frames": 4}
 FOCAL = {"focal": 2}      # optional: see above
-_no_focal: set[str] = set()   # gs-gyro binaries found not to write it, so they are asked once per process
+_focal_ok: dict[str, bool] = {}   # per gs-gyro binary, asked once per process
 REPO = Path(__file__).resolve().parents[3]
 
 
@@ -37,44 +37,46 @@ def cache_dir(src: str) -> Path:
     return root / "gyro" / f"{Path(src).stem}-{st.st_size}-{int(st.st_mtime)}"
 
 
+def writes_focal() -> bool:
+    """Whether the gs-gyro in use gives the focal length (its usage text lists what it writes); says so once if not."""
+    try:
+        exe = str(gs_gyro())
+        if exe not in _focal_ok:
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=20)
+            _focal_ok[exe] = ".focal" in r.stderr
+            if not _focal_ok[exe]:
+                print(f"gyro: {exe} gives no focal length; rebuild it (cargo build --release in rust/gs-gyro)",
+                      file=sys.stderr, flush=True)
+        return _focal_ok[exe]
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _ensure_chunk(src: str, d: Path, k: int) -> None:
-    have = all((d / f"{k}.{e}").exists() for e in COLS)
-    if have:
-        if (d / f"{k}.focal").exists():
-            return
+    if not all((d / f"{k}.{e}").exists() for e in COLS):
+        _dump_chunk(src, d, k, {**COLS, **FOCAL} if writes_focal() else COLS)
+    elif not (d / f"{k}.focal").exists() and writes_focal():
         try:
-            if str(gs_gyro()) in _no_focal:
-                return
-            _dump_chunk(src, d, k)
+            _dump_chunk(src, d, k, FOCAL)
         except (OSError, subprocess.CalledProcessError) as e:   # what is cached still works without the focal length
             print(f"gyro: no focal length for {Path(src).name} chunk {k} ({type(e).__name__})", file=sys.stderr, flush=True)
-        return
-    _dump_chunk(src, d, k)
 
 
-def _dump_chunk(src: str, d: Path, k: int) -> None:
+def _dump_chunk(src: str, d: Path, k: int, cols: dict[str, int]) -> None:
     d.mkdir(parents=True, exist_ok=True)
     t0, t1 = k * CHUNK_MS, (k + 1) * CHUNK_MS
-    exe = str(gs_gyro())
     tmp = d / f"{k}.{os.getpid()}-{threading.get_ident()}.tmp"     # shots running in parallel may fill the same chunk
     try:
-        subprocess.run([exe, src, str(tmp), "--range", str(max(0, t0 - PAD_MS)), str(t1 + PAD_MS)],
+        subprocess.run([str(gs_gyro()), src, str(tmp), "--range", str(max(0, t0 - PAD_MS)), str(t1 + PAD_MS)],
                        check=True, capture_output=True)
-        for e, c in {**COLS, **FOCAL}.items():
-            if e in FOCAL and not os.path.exists(f"{tmp}.{e}"):
-                _no_focal.add(exe)
-                print(f"gyro: {exe} writes no focal length; rebuild it (cargo build --release in rust/gs-gyro)",
-                      file=sys.stderr, flush=True)
-                continue
+        for e, c in cols.items():
             a = np.fromfile(f"{tmp}.{e}", "<f8").reshape(-1, c)
             a = a[(a[:, 0] >= t0) & (a[:, 0] < t1)]
             a.astype("<f8").tofile(f"{tmp}.{e}.part")
             os.replace(f"{tmp}.{e}.part", d / f"{k}.{e}")
     finally:
-        for e in {**COLS, **FOCAL}:
-            for f in (f"{tmp}.{e}", f"{tmp}.{e}.part"):
-                if os.path.exists(f):
-                    os.unlink(f)
+        for f in d.glob(f"{tmp.name}.*"):
+            f.unlink(missing_ok=True)
 
 
 def load(src: str, t0_ms: float, t1_ms: float) -> dict[str, np.ndarray]:

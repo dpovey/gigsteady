@@ -143,9 +143,10 @@ it was made at, and its pitch and yaw part is scaled per step to the shot's (`gy
 | 68 mm shots on a 68 mm calibration | | unchanged |
 
 Not settled: scaling while the lens is zooming. The picture tracker matches few steps then, so only 16 could be
-compared (R2 -1.1 not scaled, 0.2 scaled). A shot's own fit still takes one focal length for the whole shot.
+compared (at the frame centre, without roll: R2 -1.1 not scaled, 0.2 scaled). A shot's own fit still takes one focal length for the whole shot.
 The focal length comes from `gs-gyro`: rebuild it. With an older build, or a calibration file from before 0.1.5,
-nothing is scaled and a message says so when the build is the cause. Cached gyro chunks are read again once.
+nothing is scaled; a message says so when the build is the cause, and a report whose shot ran unscaled says
+`focal_ratio: unknown`. After the rebuild, a resumed batch adds the focal length to its cached fits and redoes those shots.
 
 The calibration pass decodes every shot once more. The WYWY analysis batch took 842 s for 6 shots at
 `--jobs 3`, against about 60 s analysis per shot before, measured while other jobs shared the CPU.

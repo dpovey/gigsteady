@@ -92,3 +92,36 @@ def test_a_resume_with_more_shots_updates_the_jobs_list(tmp_path, monkeypatch):
         batch.run_batch(f, tmp_path / "job", Options(), jobs=1)
     got = {s["name"]: s.get("zoom_x") for s in json.loads((tmp_path / "job" / "shots.json").read_text())}
     assert got == {"a": 1.5, "b": None, "c": None}
+
+
+def test_fits_and_shots_made_without_the_focal_length_are_redone_once_it_can_be_read(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    import numpy as np
+    from gigsteady import batch, io, probe, track
+    from gigsteady.gyro import calib, fuse
+    rng, known, fitted = np.random.default_rng(0), {}, []
+    monkeypatch.setattr(probe, "probe", lambda s: SimpleNamespace(has_rtmd=True, frames=1000, fps=25))
+    monkeypatch.setattr(io, "decode_gray", lambda *a: None)
+    monkeypatch.setattr(track, "picture_steps", lambda g: (None, None, None))
+    monkeypatch.setattr(fuse, "focal_mm", lambda src, start, n, fps: known.get(start))
+
+    def shot_fit(src, start, n, *a):
+        fitted.append(start)
+        A = rng.normal(0, 1, (60, 3))
+        f = known.get(start)
+        return {"r2": 0.9, "offset": 0.0, "steps": 60, "ibis": False, "A": A.tolist(), "Y": (A * [9, 9, 1]).tolist(),
+                "focal": None if f is None else [f] * 60}
+    monkeypatch.setattr(calib, "shot_fit", shot_fit)
+    shots = [{"name": k, "src": "/m/a.mp4", "in": i, "out": i + 50, "handles": 0} for k, i in (("a", 100), ("b", 200))]
+
+    def f_ref():
+        path = batch.calibrate_job(shots, tmp_path, Options(), jobs=1)["/m/a.mp4"]
+        return json.loads(open(path).read())["/m/a.mp4"]["f_ref"]
+    assert f_ref() is None and f_ref() is None and fitted == [100, 200]        # no focal length: the cache is used
+    known[100] = 50.0
+    assert f_ref() is None and fitted == [100, 200, 100] and "no focal length for ['b']" in capsys.readouterr().out
+    known[200] = 50.0
+    assert f_ref() == 50.0 and f_ref() == 50.0 and fitted == [100, 200, 100, 200]
+    rep = {"src": "/m/a.mp4", "start": 100, "frames": 50, "fps": "25/1", "focal_ratio": "unknown"}
+    assert batch._focal_came(rep) and not batch._focal_came({**rep, "start": 300})
+    assert not batch._focal_came({**rep, "focal_ratio": [1.0, 1.0]})

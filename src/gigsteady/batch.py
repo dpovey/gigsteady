@@ -80,7 +80,7 @@ def calibrate_job(shots: list[dict], job: Path, opt: Options, jobs: int = 3) -> 
         f = d / f"{s['name']}.json"
         if f.exists():
             cached = json.loads(f.read_text())
-            if cached.get("key") == key:
+            if cached.get("key") == key and not _focal_now(cached["fit"], s["src"], start, end - start, clip.fps):
                 return s["src"], s["name"], cached["fit"]
         g = io.decode_gray(s["src"], start, end - start)
         sp, good, corr = picture_steps(g)
@@ -102,6 +102,11 @@ def calibrate_job(shots: list[dict], job: Path, opt: Options, jobs: int = 3) -> 
         print(f"WARNING gyro calibration: every shot of {Path(src).name} was skipped; its close-ups run without one",
               flush=True)
     out = {src: calib.pool(fits) for src, fits in by_src.items()}
+    for src, cal in out.items():
+        lack = [k for k in cal["shots"] if not by_src[src][k].get("focal")] if cal and not cal["f_ref"] else []
+        if lack and len(lack) < len(cal["shots"]):
+            print(f"WARNING gyro calibration {Path(src).name}: no focal length for {lack}, so it isn't scaled to any "
+                  "shot's", flush=True)
     for src, fits in by_src.items():
         print(f"gyro calibration {Path(src).name}: " + (f"from {out[src]['shots']} r2 {out[src]['r2']}" if out[src] else
               "none (no shot with own R2 >= %.1f)" % calib.MIN_R2) + " | own r2 " +
@@ -116,6 +121,20 @@ def calibrate_job(shots: list[dict], job: Path, opt: Options, jobs: int = 3) -> 
         path.write_text(text)
         paths[src] = str(path)
     return paths
+
+
+def _focal_now(fit: dict, src: str, start: int, n: int, fps) -> bool:
+    """A cached fit made without the focal length (gs-gyro not rebuilt then) that can have it now: fit it again."""
+    from .gyro.fuse import focal_mm
+    return "A" in fit and not fit.get("focal") and focal_mm(src, start, n, fps) is not None
+
+
+def _focal_came(rep: dict) -> bool:
+    """A shot run on an unscaled calibration for want of its focal length, which can be read now: run it again."""
+    from fractions import Fraction
+    from .gyro.fuse import focal_mm
+    return (rep.get("focal_ratio") == "unknown"
+            and focal_mm(rep["src"], rep["start"], rep["frames"], Fraction(rep["fps"])) is not None)
 
 
 def _has_rtmd(src: str) -> bool:
@@ -189,7 +208,8 @@ def run_batch(shots_file: Path, job: Path, opt: Options, jobs: int = 3, render: 
         if rep_path.exists() and (out.exists() or not render):
             rep = json.loads(rep_path.read_text())
             same_shot = (rep.get("src"), rep.get("in"), rep.get("out")) == (s["src"], s["in"], s["out"])
-            if same_shot and rep.get("options_key") == key and (rep.get("output") is not None) == render:
+            if same_shot and rep.get("options_key") == key and (rep.get("output") is not None) == render \
+                    and not _focal_came(rep):
                 return {**row, **summary(rep), "status": "skipped"}
         for stale in (out.with_name(out.stem + ".partial.mov"), out if render else None, rep_path):
             if stale and stale.exists():

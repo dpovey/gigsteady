@@ -225,6 +225,9 @@ def test_fuser_scales_the_job_calibration_and_reports_it(monkeypatch):
     out, rep = fuse.gyro_fuser("x", 0, len(steps), 25, cal=calib.Cal(M_50, 0.02, 50.0))(steps, np.ones(len(steps)))
     old, rep_old = fuse.gyro_fuser("x", 0, len(steps), 25, cal=calib.Cal(M_50, 0.02))(steps, np.ones(len(steps)))
     assert rep["gyro"] == "gyro-only" and rep["focal_ratio"] == [0.5, 0.5] and "focal_ratio" not in rep_old
+    monkeypatch.setattr(calib, "focal_mm", lambda *a: None)
+    _, rep_unknown = fuse.gyro_fuser("x", 0, len(steps), 25, cal=calib.Cal(M_50, 0.02, 50.0))(steps, np.ones(len(steps)))
+    assert rep_unknown["focal_ratio"] == "unknown"
     _, G, _ = calib.fixed_offset(t, g, frame_t, None, M_50, pic, np.ones(len(pic), bool), centre=0.02, s=np.full(len(pic), 0.5))
     assert np.allclose(out[1:, :3], G) and move(out) < 0.5 * move(old)
 
@@ -241,6 +244,7 @@ def test_load_reads_f_ref_and_accepts_files_without_it(tmp_path):
 
 
 FAKE_GS_GYRO = """#!/bin/sh
+[ $# = 0 ] && {{ echo "writes .imu .ibis .frames {focal_ext}" >&2; exit 2; }}
 for e in imu:7 ibis:6 frames:4 {focal}; do
   python3 -c "import struct,sys;sys.stdout.buffer.write(struct.pack('<d',40.0)+struct.pack('<d',35.0)*(${{e#*:}}-1))" > "$2.${{e%:*}}"
 done
@@ -251,11 +255,11 @@ echo x >> {log}
 def _fake_reader(tmp_path, monkeypatch, focal):
     from gigsteady.gyro import cache
     exe, log = tmp_path / f"gs{int(focal)}", tmp_path / f"log{int(focal)}"
-    exe.write_text(FAKE_GS_GYRO.format(focal="focal:2" if focal else "", log=log))
+    exe.write_text(FAKE_GS_GYRO.format(focal="focal:2" if focal else "", focal_ext=".focal" if focal else "", log=log))
     exe.chmod(0o755)
     monkeypatch.setenv("GIGSTEADY_GS_GYRO", str(exe))
     monkeypatch.setenv("GIGSTEADY_CACHE", str(tmp_path / "cache"))
-    monkeypatch.setattr(cache, "_no_focal", set())
+    monkeypatch.setattr(cache, "_focal_ok", {})
     return lambda: len(log.read_text().split()) if log.exists() else 0
 
 

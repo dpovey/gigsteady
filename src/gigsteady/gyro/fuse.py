@@ -124,6 +124,8 @@ def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4
             off, G, r2j = fixed_offset(t, g, frame_t, dI, cal.M, Y, ok, centre=cal.offset, s=s)
             if s is not None:
                 rep["focal_ratio"] = [round(float(s.min()), 3), round(float(s.max()), 3)]
+            elif cal.f_ref:
+                rep["focal_ratio"] = "unknown"      # used unscaled; batch redoes the shot once the length can be read
             rep.update({"gyro_cal": "job", "r2_job": round(float(r2j), 3), "offset_ms": round(float(off) * 1000, 1)})
         elif cal is not None:
             return steps, {**rep, "gyro": "rejected", "gyro_cal": "mismatch: IBIS data differs from the job's"}

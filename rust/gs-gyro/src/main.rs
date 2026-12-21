@@ -21,7 +21,7 @@ fn write_row(out: &mut impl Write, row: &[f64]) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: gs-gyro <video> <prefix> [--range <t0_ms> <t1_ms>] [--orientation XYZ]");
+        eprintln!("usage: gs-gyro <video> <prefix> [--range <t0_ms> <t1_ms>] [--orientation XYZ]\nwrites <prefix>.imu .ibis .frames .focal");
         std::process::exit(2);
     }
     let mut options = InputOptions::default();
