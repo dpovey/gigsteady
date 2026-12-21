@@ -1,4 +1,4 @@
-"""Blinded review pages: random order, neutral ids, sides drawn at random, hidden repeats and controls.
+"""Blinded review pages: random order, neutral ids, hidden repeats; sides drawn at random (ab), controls (single).
 
 Two kinds:
 - single: one job's results, original | stabilised. "Would you use this stabilised version in the cut?"

@@ -186,9 +186,10 @@ def tools_diff(og, ng, n: int) -> list[int]:
 def copy_grade(orig, new, name: str, log=print, only_node1: bool = False) -> tuple[str, str]:
     """The original's grade onto the overlay: CopyGrades for the node structure, LUTs and everything a CDL doesn't
     hold, then SetCDL from the original's GetCDL on every node that has one, whatever CopyGrades did, then every
-    compared node's CDL read back. CopyGrades dropped the CDL on every graded overlay on three songs in a row (21 of 21), so the CDL is always
-    set rather than repaired after a failure. There is no CDL-only route that skips CopyGrades: a node's Primaries
-    hold more than its CDL (contrast, temperature, ...), which only CopyGrades carries.
+    compared node's CDL read back. CopyGrades dropped the CDL on graded overlays on three songs in a row (9 of 9 on
+    the latest), so the CDL is always set rather than repaired after a failure. There is no CDL-only route that
+    skips CopyGrades: a node's Primaries hold more than its CDL (contrast, temperature, ...), which only CopyGrades
+    carries.
 
     CopyGrades returning False stops the run, except on the node1 route; SetCDL is accepted unless it returns False.
     Node count and LUTs are read back after CopyGrades, CDLs after SetCDL, and last (where readable) each node's tools,

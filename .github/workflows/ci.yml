@@ -16,9 +16,10 @@ jobs:
       - name: Unit tests
         run: uv run --python 3.12 --extra gpu pytest -q
       - name: Build the wheel (compiles the gyro reader)
-        run: uv build
+        run: uv build --python 3.12
       - name: The wheel carries the gyro reader, and a clean install finds it
         run: |
+          ls dist/*-py3-none-macosx_11_0_arm64.whl
           unzip -l dist/*.whl | grep -q 'gigsteady/_bin/gs-gyro'
           uv venv -p 3.12 /tmp/w
           VIRTUAL_ENV=/tmp/w uv pip install dist/*.whl

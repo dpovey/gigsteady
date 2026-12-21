@@ -26,7 +26,7 @@ from .warp import needed_zoom, output_matrices, warp_cpu
 
 MOVED_PX_4K = 40.0
 BOOT_DISK_MIN_GB = 25.0
-PRORES_HQ_GB_PER_MIN_4K = 5.5   # 4K25 422 HQ is ~730 Mb/s
+PRORES_HQ_GB_PER_MIN_4K = 5.5   # 4K25 422 HQ is ~730 Mb/s: per 1,500 frames
 
 
 @dataclass
@@ -61,7 +61,7 @@ class Options:
 
 def check_disk(out: Path, n_frames: int, clip) -> None:
     """Refuse a write that doesn't fit, or that would leave the boot disk under BOOT_DISK_MIN_GB free."""
-    est = n_frames / float(clip.fps) / 60 * PRORES_HQ_GB_PER_MIN_4K * (clip.width * clip.height) / (3840 * 2160)
+    est = n_frames / (25 * 60) * PRORES_HQ_GB_PER_MIN_4K * (clip.width * clip.height) / (3840 * 2160)  # per frame
     free = shutil.disk_usage(out.parent).free / 1e9
     boot = os.stat(out.parent).st_dev in {os.stat(p).st_dev for p in ("/", "/System/Volumes/Data") if os.path.exists(p)}
     floor = BOOT_DISK_MIN_GB if boot else 0.0
