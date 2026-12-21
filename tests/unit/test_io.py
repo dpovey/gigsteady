@@ -46,3 +46,13 @@ def test_prores_roundtrip(coded_clips, tmp_path):
 def test_timecode_maths():
     assert tc_to_frames("01:00:00:10", Fraction(25)) == 90010
     assert frames_to_tc(90010, Fraction(25)) == "01:00:00:10"
+
+
+def test_hardware_prores_falls_back_to_software_when_ffmpeg_cannot_open_it(monkeypatch, capsys):
+    from gigsteady import io as gio
+    monkeypatch.setattr(gio, "_encoder_ok", {})
+    monkeypatch.setattr(gio.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 1})())
+    assert gio.usable_encoder("prores_videotoolbox") == "prores_ks"
+    assert gio.usable_encoder("prores_videotoolbox") == "prores_ks"
+    assert capsys.readouterr().err.count("not available") == 1
+    assert gio.usable_encoder("prores_ks") == "prores_ks"

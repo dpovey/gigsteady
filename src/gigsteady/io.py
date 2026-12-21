@@ -10,6 +10,7 @@ decode picture" on every frame), so H.264 decodes in software.
 """
 import queue
 import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 
@@ -108,13 +109,32 @@ def read_rgb48(path: str, start: int, n: int, prefetch: int = 4) -> Iterator[np.
         dec.wait()
 
 
+_encoder_ok: dict[str, bool] = {}
+
+
+def usable_encoder(encoder: str) -> str:
+    """`encoder` if ffmpeg can open it here, else the software prores_ks (said once per process). Hardware ProRes
+    needs Apple silicon's media engine: virtual Macs and ffmpeg builds without VideoToolbox lack it."""
+    if encoder != "prores_videotoolbox":
+        return encoder
+    if encoder not in _encoder_ok:
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=0.04",
+                            "-pix_fmt", "p210le", "-c:v", encoder, "-profile:v", "hq", "-f", "null", "-"],
+                           capture_output=True)
+        _encoder_ok[encoder] = r.returncode == 0
+        if r.returncode:
+            print(f"encode: {encoder} is not available here; using prores_ks (software, slower)", file=sys.stderr)
+    return encoder if _encoder_ok[encoder] else "prores_ks"
+
+
 class ProResWriter:
-    """ProRes 422 HQ (VideoToolbox), 10-bit 4:2:2 BT.709 video range (tagged), fed 16-bit RGB on a background thread;
+    """ProRes 422 HQ (VideoToolbox, else prores_ks), 10-bit 4:2:2 BT.709 video range (tagged), fed 16-bit RGB on a background thread;
     the RGB -> Y'CbCr conversion is done exactly in gigsteady.colour, ffmpeg only repacks and encodes.
     Writes to `out` directly; callers write to a .partial name and rename on success."""
 
     def __init__(self, out: str, width: int, height: int, fps, timecode: str | None = None, prefetch: int = 4,
                  encoder: str = "prores_videotoolbox"):
+        encoder = usable_encoder(encoder)
         fps_s = f"{fps.numerator}/{fps.denominator}" if hasattr(fps, "numerator") else str(fps)
         tc = ["-timecode", timecode] if timecode else []
         prof = ["-profile:v", "hq"] if encoder == "prores_videotoolbox" else ["-profile:v", "3"]
