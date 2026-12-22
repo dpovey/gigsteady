@@ -2,7 +2,7 @@
 name = "gigsteady"
 dynamic = ["version"]
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "rust/THIRD-PARTY-LICENSES.txt"]
 readme = "README.md"
 keywords = ["video", "stabilisation", "stabilization", "concert", "live music", "gyro", "prores"]
 classifiers = [
@@ -57,7 +57,7 @@ path = "hatch_build.py"
 
 [tool.hatch.build.targets.sdist]
 only-include = ["src/gigsteady", "rust/gs-gyro/src", "rust/gs-gyro/Cargo.toml", "rust/gs-gyro/Cargo.lock", "rust/vendor",
-           "rust/README.md", "rust/telemetry-parser-time-range.patch", "hatch_build.py", "README.md", "CHANGELOG.md", "LICENSE", "docs"]
+           "rust/README.md", "rust/THIRD-PARTY-LICENSES.txt", "rust/telemetry-parser-time-range.patch", "hatch_build.py", "README.md", "CHANGELOG.md", "LICENSE", "docs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -8,6 +8,8 @@
   Sony MP4 parser skips rtmd samples outside the range before reading them. Without it the library keeps every
   frame's metadata, and the 100-min FX30 file peaked at 24 GB. With a range, the peak is ~1 GB, a fixed cost of the
   header/footer buffers it reads to find the boxes.
+- `THIRD-PARTY-LICENSES.txt`: the licences of the crates compiled into gs-gyro, shipped in the wheel. Rewrite it with
+  `python scripts/rust_licences.py` after changing `gs-gyro/Cargo.lock`.
 
 Checked (2026-11-01): a ranged dump of C5691 matches pit-stabilise's whole-file dump reading for reading (IMU,
 IBIS, frames). On C1364 (FX30, 100 min) the readings are identical and the timestamps agree to 0.01 ms.

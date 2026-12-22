@@ -1,6 +1,7 @@
 """What a pip/uv install needs: the gyro reader is found wherever it was installed, and the disk check works on any
 volume."""
 import shutil
+import tomllib
 from collections import namedtuple
 from fractions import Fraction
 from pathlib import Path
@@ -55,3 +56,14 @@ def test_check_disk_keeps_the_floor_on_the_outputs_disk(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="--min-free-gb"):
         pipeline.check_disk(tmp_path / "out.mov", 25 * 120, clip, 25)            # two don't
     pipeline.check_disk(tmp_path / "out.mov", 25 * 120, clip, 1)
+
+
+def test_the_shipped_rust_licences_match_the_lock_file():
+    """The wheel carries gs-gyro's third-party notices; a dependency change means scripts/rust_licences.py again."""
+    rust = Path(__file__).resolve().parents[2] / "rust"
+    locked = {f"{p['name']} {p['version']}" for p in
+              tomllib.loads((rust / "gs-gyro/Cargo.lock").read_text())["package"]}
+    listed = {line.split(":")[0] for line in
+              (rust / "THIRD-PARTY-LICENSES.txt").read_text().split("=" * 80)[0].splitlines()[3:] if ": " in line}
+    assert "telemetry-parser" in {name.split()[0] for name in listed}
+    assert listed <= locked

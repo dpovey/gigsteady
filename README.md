@@ -63,4 +63,5 @@ gigsteady check shake job/             # did each output end up steadier than it
 
 ## Licence
 
-MIT. `rust/vendor/telemetry-parser` is © AdrianEddy, MIT or Apache-2.0 (its own licence files).
+MIT. `rust/vendor/telemetry-parser` is © AdrianEddy, MIT or Apache-2.0 (its own licence files). The licences of
+the other Rust code in the gyro reader are in `rust/THIRD-PARTY-LICENSES.txt`, which the package includes.
