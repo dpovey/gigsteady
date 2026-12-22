@@ -10,6 +10,8 @@ REPO = Path(__file__).resolve().parents[2]
 DRIVE_PATH_ALLOWED = {
     "tests/regress/media.py",              # maps the paths in recorded shot lists to this machine's folders
     "tests/unit/test_no_personal_paths.py",
+    "tests/unit/test_fcpxml.py",           # a made-up volume, "X Y"
+    "tests/unit/test_shotlist.py",
 }
 
 
