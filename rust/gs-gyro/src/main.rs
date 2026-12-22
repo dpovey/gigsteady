@@ -5,7 +5,7 @@
 //   <prefix>.frames f64 rows [frame_ts_ms, exposure_ms, readout_ms, first_frame_ts_ms]  (NaN if missing)
 //   <prefix>.focal  f64 rows [frame_ts_ms, focal_mm]  lens focal length per frame (e410 z; no row if missing)
 // Usage: gs-gyro <video> <prefix> [--range <t0_ms> <t1_ms>] [--orientation XYZ]
-// Ported from pit-stabilise/vendor/gyrodump. Without --range it parses the whole file, which holds every frame's
+// Without --range it parses the whole file, which holds every frame's
 // metadata in memory (~24 GB for a 100-min FX30 file): gigsteady always passes a range.
 use std::io::Write;
 use std::sync::{atomic::AtomicBool, Arc};

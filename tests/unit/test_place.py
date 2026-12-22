@@ -112,7 +112,7 @@ def test_cdl_is_set_even_when_copygrades_carried_it():
 
 
 def test_identity_cdl_on_an_ungraded_original_is_not_set():
-    """Uptown Funk, 2026-12-06: GetCDL on an empty node returns a truthy identity dict; setting it added a "Saturation,
+    """GetCDL on an empty node returns a truthy identity dict; setting it added a "Saturation,
     Hue & Lum Mix" tool the original lacks, and check_tools stopped the run on all five overlays over ungraded cuts."""
     w = World(copy_cdl=True, setcdl_adds_tool=True)
     tl = w.timeline("T")

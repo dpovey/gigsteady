@@ -197,7 +197,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--grade-render", required=True, help="timeline render with the overlay track on, look off")
     ap.add_argument("--record-in", type=int, required=True, help="record frame of the render's frame 0")
     ap.add_argument("--state", type=Path, required=True, help="the placement state (placed: transform, cdl)")
-    ap.add_argument("--apply-list", type=Path, help="gigstills apply list (apply_list_for_video.json or apply_final.json)")
+    ap.add_argument("--apply-list", type=Path, help="the grade's apply list (apply_list_for_video.json or apply_final.json)")
     ap.add_argument("--only", nargs="+", help="overlay names, checked in this order")
     ap.add_argument("--frames", type=int, default=FRAMES)
     ap.add_argument("--timeline", default="3840x2160", help="timeline resolution the transforms are in")

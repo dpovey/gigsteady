@@ -64,6 +64,6 @@ def test_the_shipped_rust_licences_match_the_lock_file():
     locked = {f"{p['name']} {p['version']}" for p in
               tomllib.loads((rust / "gs-gyro/Cargo.lock").read_text())["package"]}
     listed = {line.split(":")[0] for line in
-              (rust / "THIRD-PARTY-LICENSES.txt").read_text().split("=" * 80)[0].splitlines()[3:] if ": " in line}
+              (rust / "THIRD-PARTY-LICENSES.txt").read_text().split("=" * 80)[0].splitlines()[3:] if ", https://" in line}
     assert "telemetry-parser" in {name.split()[0] for name in listed}
     assert listed <= locked

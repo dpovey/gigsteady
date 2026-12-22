@@ -34,14 +34,14 @@ gigsteady stabilise clip.mp4 --in 1200 --out 1350 -o shot.mov   # source frames 
 ```
 
 gigsteady decides whether the camera was fixed (*lock mode*) or moving (*track mode*) and prints one line when it is
-done. This one is a 159-frame 4K shot from a shaking desk camera, rendered on a Mac busy with other work:
+done. This one is a 159-frame 4K shot (run with `--handles 0`) from a shaking desk camera, rendered on a Mac busy with other work:
 
 ```
 shot.mov: lock zoom 1.025 matched 100% fusion {'frames': 159, 'fused': 42, 'pairs': 105} in 438s
 ```
 
 `zoom` is how far it cropped in, `matched` the share of frames it could register, and `fused` the number of frames it
-de-blurred. The output includes 25 extra frames at each end, as handles for the edit. Beside it are `shot.json`, a report, and
+de-blurred. Unless you set `--handles`, the output has 25 extra frames at each end for the edit. Beside it are `shot.json`, a report, and
 `shot.csv`, the correction for each frame.
 
 For many shots, list them and run a batch. It resumes where it stopped:

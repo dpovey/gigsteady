@@ -20,11 +20,12 @@ class Clip:
     rotation: int = 0               # degrees the picture is turned for display; width and height are as displayed
     color_space: str | None = None  # YUV matrix tag (bt709 ...); None when untagged
     color_range: str | None = None  # "pc" (full) or "tv" (video); None when untagged
+    varies: bool = False            # variable frame rate: frame numbers don't say when a frame was shot
 
     def describe(self) -> str:
         n = self.frames
         rows = {"size": f"{self.width}x{self.height}" + (f" (turned {self.rotation} degrees)" if self.rotation else ""),
-                "rate": f"{float(self.fps):.5g} fps",
+                "rate": f"{float(self.fps):.5g} fps" + (", variable" if self.varies else ""),
                 "length": f"{n} frames, {n / float(self.fps):.1f} s" if n else "unknown: give --out",
                 "codec": f"{self.codec} {self.pix_fmt}, {self.color_space or 'no colour tag'}",
                 "timecode": self.timecode or "none",
@@ -39,7 +40,7 @@ def probe(path: str) -> Clip:
     info = json.loads(out)
     v = next((s for s in info["streams"] if s.get("codec_type") == "video"), None)
     if v is None:
-        raise SystemExit(f"{path} has no video")
+        raise ValueError(f"{path} has no video")
     fps = Fraction(v.get("r_frame_rate") or v["avg_frame_rate"])
     tc = v.get("tags", {}).get("timecode") or info.get("format", {}).get("tags", {}).get("timecode")
     for s in info["streams"]:
@@ -47,6 +48,8 @@ def probe(path: str) -> Clip:
     frames = int(v["nb_frames"]) if v.get("nb_frames", "").isdigit() else None
     if frames is None and "duration" in info.get("format", {}):
         frames = int(round(float(info["format"]["duration"]) * fps))
+    lasts = float(v.get("duration") or 0) * fps      # frames that would fill the time at a constant rate
+    varies = bool(v.get("nb_frames", "").isdigit() and lasts and abs(lasts - frames) > max(2, 0.01 * frames))
     rtmd = any(s.get("codec_tag_string") == "rtmd" for s in info["streams"])
     cs = v.get("color_space") if v.get("color_space") not in (None, "unknown", "reserved") else None
     cr = v.get("color_range") if v.get("color_range") in ("pc", "tv") else None
@@ -55,7 +58,7 @@ def probe(path: str) -> Clip:
     if turned % 180 == 90:          # ffmpeg turns the picture upright as it decodes
         w, h = h, w
     return Clip(path, w, h, fps, v["codec_name"], v.get("pix_fmt", ""), frames, tc, rtmd,
-                turned, cs, cr)
+                turned, cs, cr, varies)
 
 
 def count_frames(path: str) -> int:

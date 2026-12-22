@@ -19,6 +19,8 @@ jobs:
         run: uv run --python 3.12 --extra gpu pytest -q
       - name: Build the wheel (compiles the gyro reader)
         run: uv build --python 3.12
+      - name: The third-party licences match the lock file
+        run: python3 scripts/rust_licences.py && git diff --exit-code rust/THIRD-PARTY-LICENSES.txt
       - name: The wheel carries the gyro reader, and a clean install finds it
         run: |
           ls dist/*-py3-none-macosx_11_0_arm64.whl

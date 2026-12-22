@@ -93,40 +93,47 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _clip(path: str):
+    from .probe import probe
+    try:
+        return probe(path)
+    except ValueError as e:         # no video in it
+        raise SystemExit(str(e)) from None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) > 1 and argv[0] in GROUPS and argv[1] in GROUPS[argv[0]][1]:
-        module = GROUPS[argv[0]][1][argv[1]][0]
-        return importlib.import_module(f".{module}", __package__).main(argv[2:])
     for old in (" ".join(argv[:n]) for n in (3, 2, 1)):
         if old in MOVED:
             print(f"`gigsteady {old}` is now `gigsteady {MOVED[old]}`", file=sys.stderr)
             return 2
-    a = parser().parse_args(argv)
     try:
+        if len(argv) > 1 and argv[0] in GROUPS and argv[1] in GROUPS[argv[0]][1]:
+            module = GROUPS[argv[0]][1][argv[1]][0]
+            return importlib.import_module(f".{module}", __package__).main(argv[2:])
+        a = parser().parse_args(argv)
         if a.cmd == "probe":
-            from .probe import probe
-            print(probe(a.clip).describe())
+            print(_clip(a.clip).describe())
         elif a.cmd in ("stabilise", "stabilize"):
             from .pipeline import stabilise
-            from .probe import probe
-            out = a.out_frame if a.out_frame is not None else probe(a.clip).frames
+            clip = _clip(a.clip)
+            out = a.out_frame if a.out_frame is not None else clip.frames
             if out is None:
                 raise SystemExit(f"{a.clip} doesn't say how long it is: give --out")
             stabilise(a.clip, a.in_frame, out, a.output, options(a), render_video=not a.no_render)
         elif a.cmd == "batch":
             from .batch import run_batch
-            if not a.shots.exists():
-                raise SystemExit(f"{a.shots}: no such file")
             rows = run_batch(a.shots, a.job, options(a), a.jobs, not a.no_render, a.gyro_cal_from)
             return 0 if all(not r["status"].startswith("failed") for r in rows) else 1
     except FileNotFoundError as e:
         if e.filename in ("ffmpeg", "ffprobe"):
             raise SystemExit("gigsteady needs ffmpeg and ffprobe on the PATH: brew install ffmpeg") from None
         raise SystemExit(f"{e.filename}: no such file" if e.filename else str(e)) from None
+    except (IsADirectoryError, NotADirectoryError, FileExistsError, PermissionError) as e:
+        raise SystemExit(f"{e.filename}: {e.strerror}" if e.filename else str(e)) from None
     except subprocess.CalledProcessError as e:
         if e.cmd and Path(str(e.cmd[0])).name in ("ffmpeg", "ffprobe"):
-            raise SystemExit(f"{Path(e.cmd[0]).name} couldn't read {getattr(a, 'clip', 'a source file')}"
+            raise SystemExit(f"{Path(e.cmd[0]).name} couldn't read {e.cmd[-1] if e.cmd[0] == 'ffprobe' else 'a source file'}"
                              + (f": {e.stderr.strip()}" if isinstance(e.stderr, str) and e.stderr.strip() else "")) from None
         raise
     return 0

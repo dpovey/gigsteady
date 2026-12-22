@@ -35,8 +35,8 @@ neighbours. A blackout or hard flash during a fast move can do this on a camera 
 
 ## The gyro wasn't used
 
-The report's `gyro` says why. `unavailable: the gyro reader gs-gyro is missing` means it was installed without Rust, or with
-`GIGSTEADY_NO_GYRO`: reinstall with Rust. `rejected` means the shot didn't fit its own gyro well enough: run it in a batch.
+The report's `gyro` says why. `unavailable: the gyro reader gs-gyro is missing` means it was installed with
+`GIGSTEADY_NO_GYRO=1`: reinstall without that, with Rust. `rejected` means the shot didn't fit its own gyro well enough: run it in a batch.
 
 ## It is too tight
 
@@ -50,7 +50,8 @@ cut the bump out.
 | `gigsteady needs ffmpeg and ffprobe` | `brew install ffmpeg` |
 | `... would leave less than 25 GB` | write to another disk, or lower `--min-free-gb` |
 | `prores_videotoolbox is not available here` | nothing: it uses ffmpeg's software encoder, which is slower |
-| `... frames at once need about ... GB of memory` | stabilise the clip in parts with `--in` and `--out` |
+| `... frames at once need about ... GB of memory` | stabilise the clip in parts with `--in` and `--out`, or run fewer `--jobs` |
+| `... has a variable frame rate` | make a constant-rate copy with the command it prints; phones often record this way |
 
 ## Known limits
 
@@ -62,4 +63,6 @@ cut the bump out.
 - **Haze:** slow movement behind it can still leave a trace after de-blur.
 - **Handheld blur isn't repaired.** De-blur works on fixed cameras; `--fuse` in track mode is untested.
 - **No audio** in the outputs.
+- **A light sweeping over a set that is mostly dark** can be taken for a fast camera move when there is no gyro.
+- **Variable frame rate** clips are refused: convert them first.
 - **HDR and wide-gamut sources** haven't been tested.

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from gigsteady import cli
 from gigsteady.pipeline import Options
+from gigsteady.probe import probe
 
 
 def _parse(*argv):
@@ -74,9 +76,12 @@ def test_the_source_is_never_the_output(coded_clips, tmp_path):
     src = tmp_path / "a.mov"
     src.write_bytes(Path(coded_clips["h264_25"]).read_bytes())
     (tmp_path / "link.mov").symlink_to(src)
-    for out in ("a.mov", "link.mov"):
-        with pytest.raises(SystemExit, match="is the source"):
-            cli.main(["stabilise", str(src), "-o", str(tmp_path / out)])
+    partial = tmp_path / "b.partial.mov"        # b.mov is written under this name first
+    partial.write_bytes(src.read_bytes())
+    for clip, out in ((src, "a.mov"), (src, "link.mov"), (partial, "b.mov")):
+        with pytest.raises(SystemExit, match="overwrite the source"):
+            cli.main(["stabilise", str(clip), "-o", str(tmp_path / out)])
+        assert clip.read_bytes() == Path(coded_clips["h264_25"]).read_bytes()
     assert src.read_bytes() == Path(coded_clips["h264_25"]).read_bytes()
 
 
@@ -94,13 +99,52 @@ def test_a_range_too_long_for_memory_is_refused():
     check_memory(1500, hd)
     with pytest.raises(SystemExit, match="in parts"):
         check_memory(10 ** 7, hd)
+    most = int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2 / (960 * 540))
+    check_memory(int(most * 0.9), hd)
+    with pytest.raises(SystemExit, match="lower --jobs"):       # two shots at once share it
+        check_memory(int(most * 0.9), hd, jobs=2)
+
+
+def test_a_variable_frame_rate_is_refused_with_the_way_out(tmp_path):
+    src = str(tmp_path / "vfr.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=60:d=4", "-vf",
+                    "select='gte(t,2)+not(mod(n,2))'", "-fps_mode", "vfr", "-c:v", "libx264", src], check=True)
+    assert "variable" in probe(src).describe()
+    with pytest.raises(SystemExit, match="ffmpeg -i vfr.mp4 -vf fps=60"):
+        cli.main(["stabilise", src, "-o", str(tmp_path / "o.mov")])
+
+
+@pytest.mark.parametrize("text, says", [
+    ("[{", "isn't valid JSON"), ('{"name": 1}', "must be a list"),
+    ('[{"name": "a", "src": "x.mov", "in": "ten", "out": 20}]', "in is 'ten', not a frame number")])
+def test_a_bad_shot_list_is_one_line(tmp_path, text, says):
+    (tmp_path / "shots.json").write_text(text)
+    with pytest.raises(SystemExit, match=says):
+        cli.main(["batch", str(tmp_path / "shots.json"), str(tmp_path / "job")])
+
+
+def test_paths_that_cannot_work_are_one_line(coded_clips, tmp_path):
+    (tmp_path / "file").write_text("")
+    for argv in (["batch", str(tmp_path), str(tmp_path / "job")], ["check", "gyro", str(tmp_path / "nojob")],
+                 ["stabilise", coded_clips["h264_25"], "-o", str(tmp_path / "file" / "o.mov")]):
+        with pytest.raises(SystemExit) as e:
+            cli.main(argv)
+        assert isinstance(e.value.code, str) and str(tmp_path) in e.value.code
+
+
+def test_a_source_without_video_fails_alone(coded_clips, tmp_path):
+    aud = str(tmp_path / "a.wav")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", aud], check=True)
+    with pytest.raises(SystemExit, match="has no video"):
+        cli.main(["probe", aud])
+    from gigsteady.batch import _has_rtmd
+    assert _has_rtmd(aud) is False
 
 
 def test_a_portrait_phone_clip_comes_out_upright(coded_clips, tmp_path):
     """Phones store a sideways picture and a rotation tag."""
     from conftest import read_code
     from gigsteady import io
-    from gigsteady.probe import probe
     src = str(tmp_path / "r.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-display_rotation", "90", "-i", coded_clips["h264_25"], "-c", "copy", src],
                    check=True)

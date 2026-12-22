@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from .pipeline import Options, stabilise
+from .pipeline import Options, check_memory, stabilise
 
 FIELDS = ["name", "status", "mode", "zoom", "matched", "lighting_states", "smoother", "sigma", "gyro", "gyro_cal",
           "disagree_p95_4k", "held_blur_frames", "fused",
@@ -35,11 +35,21 @@ FIELDS = ["name", "status", "mode", "zoom", "matched", "lighting_states", "smoot
 
 
 def load_shots(path: Path) -> list[dict]:
-    shots = json.loads(Path(path).read_text())
+    try:
+        shots = json.loads(Path(path).read_text())
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"{path} isn't valid JSON: {e}") from None
+    if not isinstance(shots, list) or not all(isinstance(s, dict) for s in shots):
+        raise SystemExit(f"{path} must be a list of shots: [{{\"name\", \"src\", \"in\", \"out\"}}, ...]")
     for i, s in enumerate(shots):
         lack = [k for k in ("name", "src", "in", "out") if k not in s]
         if lack:
             raise SystemExit(f"{path}: shot {i} ({s.get('name', 'no name')}) has no {', '.join(lack)}")
+        for k in ("in", "out"):
+            try:
+                int(s[k])
+            except (TypeError, ValueError):
+                raise SystemExit(f"{path}: shot {s['name']}: {k} is {s[k]!r}, not a frame number") from None
     names = [s["name"] for s in shots]
     if len(set(names)) < len(names):
         raise SystemExit(f"{path}: two shots named {next(n for n in names if names.count(n) > 1)}")
@@ -65,7 +75,7 @@ def calibrate_job(shots: list[dict], job: Path, opt: Options, jobs: int = 3) -> 
     def fit(s: dict) -> tuple[str, str, dict] | None:
         try:
             return _fit(s)
-        except (OSError, subprocess.CalledProcessError, ValueError) as e:  # unreadable shot: its own run reports it
+        except (OSError, subprocess.CalledProcessError, ValueError, SystemExit) as e:  # its own run reports it
             print(f"gyro calibration: {s['name']} skipped ({type(e).__name__}: {str(e)[:120]})", flush=True)
             return None
 
@@ -82,6 +92,7 @@ def calibrate_job(shots: list[dict], job: Path, opt: Options, jobs: int = 3) -> 
             cached = json.loads(f.read_text())
             if cached.get("key") == key:
                 return s["src"], s["name"], cached["fit"]
+        check_memory(end - start, clip, jobs)
         g = io.decode_gray(s["src"], start, end - start)
         sp, good, corr = picture_steps(g)
         del g
@@ -158,6 +169,7 @@ def job_cals(job: Path) -> dict[str, str]:
 def run_batch(shots_file: Path, job: Path, opt: Options, jobs: int = 2, render: bool = True,
               gyro_cal_from: Path | None = None) -> list[dict]:
     shots = load_shots(shots_file)
+    jobs = max(1, min(jobs, len(shots)))
     if gyro_cal_from and (opt.gyro_cal or opt.gyro == "off" or opt.mode == "lock"):
         raise SystemExit("--gyro-cal-from has no effect with --gyro-cal, --no-gyro or --mode lock")
     reuse = job_cals(gyro_cal_from) if gyro_cal_from else {}      # refusals come before anything is written
@@ -198,7 +210,7 @@ def run_batch(shots_file: Path, job: Path, opt: Options, jobs: int = 2, render: 
             if stale and stale.exists():
                 stale.unlink()
         t0 = time.time()
-        task = {"src": s["src"], "in": s["in"], "out": s["out"], "output": str(out), "render": render,
+        task = {"src": s["src"], "in": s["in"], "out": s["out"], "output": str(out), "render": render, "jobs": jobs,
                 "options": asdict(so)}
         cmd = [sys.executable, "-m", "gigsteady.batch", json.dumps(task)]
         with (job / "logs" / f"{s['name']}.log").open("w") as fh:
@@ -241,4 +253,5 @@ def summary(rep: dict) -> dict:
 
 if __name__ == "__main__":     # one shot of a batch, in its own process: argv[1] is the task run() wrote
     t = json.loads(sys.argv[1])
-    stabilise(t["src"], t["in"], t["out"], Path(t["output"]), Options(**t["options"]), render_video=t["render"])
+    stabilise(t["src"], t["in"], t["out"], Path(t["output"]), Options(**t["options"]), render_video=t["render"],
+              jobs=t["jobs"])

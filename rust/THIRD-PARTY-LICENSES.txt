@@ -68,6 +68,9 @@ zerocopy 0.8.63: BSD-2-Clause OR Apache-2.0 OR MIT, https://github.com/google/ze
 zerocopy-derive 0.8.63: BSD-2-Clause OR Apache-2.0 OR MIT, https://github.com/google/zerocopy
 zmij 1.0.23: MIT, https://github.com/dtolnay/zmij
 
+It also contains the Rust standard library, (c) The Rust Project Contributors: MIT OR Apache-2.0,
+https://github.com/rust-lang/rust (both texts are below)
+
 ================================================================================
 ahash 0.8.12, autocfg 1.5.1, cfg-if 1.0.5, core-foundation-sys 0.8.7, either 1.19.0, equivalent 1.0.3, fallible_collections 0.5.2, hashbrown 0.14.5, hashbrown 0.17.1, indexmap 2.14.2, itertools 0.14.0, itertools 0.15.0, log 0.4.35, num-bigint 0.4.8, num-integer 0.1.47, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4, prost 0.14.4, prost-derive 0.14.4, smallvec 1.16.4, telemetry-parser 0.4.0, version_check 0.9.5
 ================================================================================

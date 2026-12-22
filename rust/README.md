@@ -11,5 +11,5 @@
 - `THIRD-PARTY-LICENSES.txt`: the licences of the crates compiled into gs-gyro, shipped in the wheel. Rewrite it with
   `python scripts/rust_licences.py` after changing `gs-gyro/Cargo.lock`.
 
-Checked (2026-11-01): a ranged dump of C5691 matches pit-stabilise's whole-file dump reading for reading (IMU,
+Checked (2026-11-01): a ranged dump of C5691 matches the prototype's whole-file dump reading for reading (IMU,
 IBIS, frames). On C1364 (FX30, 100 min) the readings are identical and the timestamps agree to 0.01 ms.

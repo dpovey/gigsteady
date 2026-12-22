@@ -19,6 +19,8 @@ The first public beta.
 - GPU de-blur crashed on sizes other than 1080p and 4K.
 - Track mode lost a step bigger than about 7 px at 960 px wide (28 px at 4K), and the picture jumped there.
 - `-o` naming the source replaced the source. It is refused.
+- Clips with a variable frame rate lost their end. They are refused, with the command that converts them.
+- A range too long for the Mac's memory is refused at the start.
 - Clips with a rotation tag, such as portrait phone video, came out scrambled.
 - Drop-frame timecode is kept. It used to be refused or written as non-drop.
 - A long fixed shot no longer needs several copies of itself in memory.

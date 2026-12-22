@@ -102,7 +102,8 @@ These work for `stabilise` and `batch`.
 4K ProRes 422 HQ takes about 5.5 GB a minute at 25 fps. A render is written as `<name>.partial.mov` and renamed when it is
 complete.
 
-A whole range is analysed at once, at about 0.8 GB of memory a minute at 25 fps, on top of about 5 GB for the render at 4K.
+A whole range is analysed at once, at about 0.8 GB of memory a minute at 25 fps (2.5 GB for an
+upright phone clip, and more at higher frame rates), on top of about 5 GB for the render at 4K.
 Stabilise shots, or a song, but not an hour-long recording.
 
 Gyro readings are cached; set `GIGSTEADY_CACHE` to move the cache.

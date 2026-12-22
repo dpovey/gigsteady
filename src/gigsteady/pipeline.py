@@ -68,13 +68,15 @@ def check_disk(out: Path, n_frames: int, clip, min_free_gb: float) -> None:
                          f"less than {min_free_gb:g} GB. Write to another disk, or lower --min-free-gb.")
 
 
-def check_memory(n_frames: int, clip) -> None:
-    """Refuse a range whose analysis frames, held together, would take over half the Mac's memory."""
+def check_memory(n_frames: int, clip, jobs: int = 1) -> None:
+    """Refuse a range whose analysis frames, held together, would take over half the Mac's memory, shared between the
+    shots running at once."""
     w, h = io.analysis_size(clip)
     need, have = n_frames * w * h / 1e9, os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e9
-    if need > have / 2:
-        raise SystemExit(f"{n_frames} frames at once need about {need:.0f} GB of memory and this Mac has {have:.0f}. "
-                         "Stabilise it in parts with --in and --out.")
+    if need > have / 2 / jobs:
+        fewer = f" for {jobs} shots at a time" if jobs > 1 else ""
+        raise SystemExit(f"{n_frames} frames at once need about {need:.0f} GB of memory and this Mac has {have:.0f}{fewer}. "
+                         f"Stabilise it in parts{', or lower --jobs' if jobs > 1 else ' with --in and --out'}.")
 
 
 def analyse(src: str, start: int, n: int, opt: Options) -> dict:
@@ -201,12 +203,16 @@ def render(src: str, start: int, n: int, A: np.ndarray, out: Path, fuser=None, g
 
 
 def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options | None = None,
-              log=print, render_video: bool = True) -> dict:
-    """Stabilise source frames [in_frame, out_frame) plus handles (clamped at the file's ends) into `out`."""
+              log=print, render_video: bool = True, jobs: int = 1) -> dict:
+    """Stabilise source frames [in_frame, out_frame) plus handles (clamped at the file's ends) into `out`.
+    jobs: how many of these run at once, for the memory check."""
     t0, opt = time.time(), opt or Options()
     if out_frame <= in_frame:
         raise SystemExit(f"--out {out_frame} must be after --in {in_frame} (it is exclusive)")
     clip = probe(src)
+    if clip.varies:
+        raise SystemExit(f"{src} has a variable frame rate. Make a copy at a constant one first: "
+                         f"ffmpeg -i {Path(src).name} -vf fps={clip.fps} -c:v prores_ks -profile:v 3 constant.mov")
     if clip.frames and in_frame >= clip.frames:
         raise SystemExit(f"--in {in_frame} is past the end of {src} ({clip.frames} frames)")
     total = clip.frames or out_frame + opt.handles
@@ -217,9 +223,10 @@ def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options |
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.suffix.lower() != ".mov":
         raise SystemExit(f"-o {out.name}: the output is ProRes, so name it .mov")
-    if out.exists() and out.samefile(src):
-        raise SystemExit(f"-o {out} is the source: write somewhere else")
-    check_memory(n, clip)
+    partial = out.with_name(out.stem + ".partial" + out.suffix)
+    if any(f.exists() and f.samefile(src) for f in (out, partial)):
+        raise SystemExit(f"-o {out} would overwrite the source: write somewhere else")
+    check_memory(n, clip, jobs)
     if render_video:
         check_disk(out, n, clip, opt.min_free_gb)
     say = Progress("analysing", n)
@@ -236,7 +243,6 @@ def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options |
     fuser = None
     if render_video:
         fuser = make_fuser(a["mode"], replace(opt, gpu=use_gpu))
-        partial = out.with_name(out.stem + ".partial" + out.suffix)
         render(src, start, n, A, partial, fuser, use_gpu, opt.encoder)
         os.replace(partial, out)
     rep = {"src": src, "in": in_frame, "out": out_frame, "start": start, "end": end,

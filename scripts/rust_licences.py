@@ -31,7 +31,9 @@ def main():
     rule = "=" * 80
     parts = ["gigsteady's gs-gyro program is compiled from these Rust crates. Their source is at the addresses below, "
              "and\ntelemetry-parser's (with gigsteady's changes) is in rust/vendor in gigsteady's repository.",
-             "\n".join(crates)]
+             "\n".join(crates),
+             "It also contains the Rust standard library, (c) The Rust Project Contributors: MIT OR Apache-2.0,\n"
+             "https://github.com/rust-lang/rust (both texts are below)"]
     parts += [f"{rule}\n{', '.join(dict.fromkeys(names))}\n{rule}\n\n{text}" for text, names in texts.items()]
     OUT.write_text("\n\n".join(parts) + "\n")
     print(f"{OUT}: {len(crates)} crates, {len(texts)} texts")

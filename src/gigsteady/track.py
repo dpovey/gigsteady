@@ -71,7 +71,7 @@ def step(a: np.ndarray, b: np.ndarray, mask: np.ndarray, min_cc: float):
     (28 px at 4K); past that, or when it fails, it starts again from the shift phase correlation finds.
 
     That shift can be a sweeping light's, not the camera's. So a retried fit must be near perfect, or the picture must
-    match nowhere when held still: under moving lights, a still set shows through."""
+    match nowhere when held still: under moving lights, whatever is lit of a still set shows through."""
     W, cc = ecc(a, b, mask, np.eye(2, 3, dtype=np.float32))
     if W is None or cc < min_cc:
         window = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)
@@ -82,14 +82,16 @@ def step(a: np.ndarray, b: np.ndarray, mask: np.ndarray, min_cc: float):
     return (W if W is not None and cc >= min_cc else None), cc
 
 
-SURE, STILL = 0.9, 0.1
+SURE = 0.95
+STILL = 0.10    # most real pans of 10-40 px measured under 0.10; a still set with a third of it lit, 0.13 or more
 
 
 def still_match(a: np.ndarray, b: np.ndarray, rows: int = 4, cols: int = 6) -> float:
-    """How well two prepped frames match without moving either: the median correlation over a grid of tiles."""
+    """How well two prepped frames match without moving either: the upper quartile of the correlation over a
+    grid of tiles. Not the median: at a gig, most of the frame can be dark, and dark tiles match nothing."""
     tiles = [(ta, tb) for ra, rb in zip(np.array_split(a, rows), np.array_split(b, rows))
              for ta, tb in zip(np.array_split(ra, cols, 1), np.array_split(rb, cols, 1))]
-    return float(np.median([float(cv2.matchTemplate(x, y, cv2.TM_CCOEFF_NORMED)[0, 0]) for x, y in tiles]))
+    return float(np.percentile([float(cv2.matchTemplate(x, y, cv2.TM_CCOEFF_NORMED)[0, 0]) for x, y in tiles], 75))
 
 
 def _filled(steps: list, corr: list, n: int) -> tuple:
