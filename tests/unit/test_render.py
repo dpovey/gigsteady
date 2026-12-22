@@ -101,6 +101,22 @@ def test_a_step_is_found_however_fast_the_camera_moves(d):
     assert (a == a0).all() and (b == b0).all()                 # the next step reuses them
 
 
+def test_lights_sweeping_over_a_still_set_are_not_a_camera_move():
+    from gigsteady.prep import prep
+    from gigsteady.track import step
+    rng = np.random.default_rng(0)
+    spots = [(int(rng.integers(-100, W + 100)), int(rng.integers(0, H)), int(rng.integers(6, 22))) for _ in range(70)]
+
+    def lit(dx):
+        f = np.zeros((H, W), np.float32)
+        for x, y, r in spots:
+            cv2.circle(f, (x + dx, y), r, 1.0, -1)
+        return stage(1) * 0.15 + cv2.GaussianBlur(f, (0, 0), 1.2) * 0.6
+    a, b = (prep(np.clip(f * 255, 0, 255).astype(np.uint8)) for f in (lit(0), lit(30)))
+    M, _ = step(a, b, np.ones(a.shape, np.uint8), 0.4)
+    assert M is None or np.abs(M[:, 2]).max() < 1
+
+
 def fused(cls, frames, to=lambda f: f, back=lambda f: f, **kw) -> tuple[np.ndarray, dict]:
     f = cls(radius=2, **kw)
     for i, x in enumerate(frames):

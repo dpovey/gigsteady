@@ -13,6 +13,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: ffmpeg
         run: brew install ffmpeg
+      - name: Undefined names
+        run: uvx pyflakes src scripts eval tests
       - name: Unit tests
         run: uv run --python 3.12 --extra gpu pytest -q
       - name: Build the wheel (compiles the gyro reader)

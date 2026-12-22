@@ -38,7 +38,7 @@ import numpy as np
 
 from .. import io
 from ..gyro import cache, calib
-from ..gyro.fuse import window
+from ..gyro.fuse import MIN_CORR, window
 from ..probe import probe
 from ..track import picture_steps
 from .steady import smooth_rms
@@ -153,6 +153,7 @@ def main(argv: list[str]) -> int:
                 continue
             print(rows[-1], flush=True)
     if not rows:
+        print(f"{a.job}: nothing to check (it needs track-mode shots from a camera file with Sony gyro)")
         return 2
     out = a.out or a.job / "report"
     out.mkdir(parents=True, exist_ok=True)

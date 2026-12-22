@@ -50,10 +50,14 @@ NTSC, NTSC60 = Fraction(30000, 1001), Fraction(60000, 1001)
     ("01:00:00:10", Fraction(25), 90010), ("00:01:00:00", NTSC, 1800),       # non-drop counts every number
     ("00:00:59;29", NTSC, 1799), ("00:01:00;02", NTSC, 1800), ("00:10:00;00", NTSC, 17982),
     ("01:00:00;00", NTSC, 107892), ("00:00:59;59", NTSC60, 3599), ("00:01:00;04", NTSC60, 3600),
-    ("01:00:00;00", NTSC60, 215784)])
+    ("01:00:00;00", NTSC60, 215784), ("00:01:00;08", Fraction(120000, 1001), 7200)])
 def test_timecode_both_ways(tc, fps, n):
     assert timecode.to_frames(tc, fps) == n
     assert timecode.from_frames(n, fps, timecode.is_drop(tc)) == tc
+
+
+def test_a_drop_frame_mark_at_a_rate_without_one_is_ignored():
+    assert timecode.to_frames("00:01:00;00", 25) == 1500 and timecode.from_frames(1500, 25, True) == "00:01:00:00"
 
 
 @pytest.mark.parametrize("fps", [NTSC, NTSC60])

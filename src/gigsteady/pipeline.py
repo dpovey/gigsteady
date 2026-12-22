@@ -68,6 +68,15 @@ def check_disk(out: Path, n_frames: int, clip, min_free_gb: float) -> None:
                          f"less than {min_free_gb:g} GB. Write to another disk, or lower --min-free-gb.")
 
 
+def check_memory(n_frames: int, clip) -> None:
+    """Refuse a range whose analysis frames, held together, would take over half the Mac's memory."""
+    w, h = io.analysis_size(clip)
+    need, have = n_frames * w * h / 1e9, os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e9
+    if need > have / 2:
+        raise SystemExit(f"{n_frames} frames at once need about {need:.0f} GB of memory and this Mac has {have:.0f}. "
+                         "Stabilise it in parts with --in and --out.")
+
+
 def analyse(src: str, start: int, n: int, opt: Options) -> dict:
     """Mode choice and correction path. Returns a dict with p (n,4), mode, and report fields."""
     clip = probe(src)
@@ -206,6 +215,11 @@ def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options |
     n = end - start
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    if out.suffix.lower() != ".mov":
+        raise SystemExit(f"-o {out.name}: the output is ProRes, so name it .mov")
+    if out.exists() and out.samefile(src):
+        raise SystemExit(f"-o {out} is the source: write somewhere else")
+    check_memory(n, clip)
     if render_video:
         check_disk(out, n, clip, opt.min_free_gb)
     say = Progress("analysing", n)

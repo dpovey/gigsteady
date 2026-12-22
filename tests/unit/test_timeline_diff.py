@@ -98,7 +98,7 @@ def test_paired_stops_at_the_shorter_render_and_raises_on_a_failed_one(tmp_path)
         pytest.skip("no ffmpeg")
     def clip(name, frames):
         p = tmp_path / name
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate=25",
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
                         "-frames:v", str(frames), "-pix_fmt", "yuv420p", str(p)], check=True)
         return str(p)
     a, b = clip("a.mp4", 10), clip("b.mp4", 6)

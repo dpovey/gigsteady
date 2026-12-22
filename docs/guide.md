@@ -71,7 +71,7 @@ To re-render a few shots later, reuse the first job's calibration: `gigsteady ba
 Run it again and only shots that are missing, failed or have changed options are done. A new gigsteady version redoes
 them all. The command exits 1 when a shot failed.
 
-`--jobs` sets how many shots run at once (2 by default). Allow about 5 GB of memory for each at 4K.
+`--jobs` sets how many shots run at once (2 by default). Allow about 6 GB of memory for each at 4K.
 
 `gigsteady check shake job/` measures each output against its source from the picture alone. It writes
 `job/report/shake_residual.csv`, with a verdict per shot, and exits 1 when an output shakes more than its source.
@@ -97,10 +97,13 @@ These work for `stabilise` and `batch`.
 | `--no-render` | | write only the report and path |
 | `--min-free-gb X` | 25 | refuse a render that would leave the output's disk with less |
 
-## Files and disk
+## Files, disk and memory
 
 4K ProRes 422 HQ takes about 5.5 GB a minute at 25 fps. A render is written as `<name>.partial.mov` and renamed when it is
 complete.
+
+A whole range is analysed at once, at about 0.8 GB of memory a minute at 25 fps, on top of about 5 GB for the render at 4K.
+Stabilise shots, or a song, but not an hour-long recording.
 
 Gyro readings are cached; set `GIGSTEADY_CACHE` to move the cache.
 

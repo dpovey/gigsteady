@@ -210,6 +210,7 @@ def write(res: Result, out: Path) -> None:
 def main(argv: list[str]) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="gigsteady resolve shots", description=__doc__,
+                                 usage="%(prog)s <cut_list.json> <export.fcpxml> <shots.json> --angles NAME [NAME ...] [options]",
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cut_list", type=Path, help="live cut list JSON (items with record_in/out, name, multicam_frame)")
     ap.add_argument("fcpxml", type=Path, help="an FCPXML export of the same timeline (any date): the angle table")

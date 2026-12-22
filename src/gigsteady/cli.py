@@ -39,7 +39,7 @@ def add_shot_options(p: argparse.ArgumentParser) -> None:
                    help="lock: hold a fixed camera still; track: smooth a moving one; auto picks (default)")
     p.add_argument("--handles", type=int, default=d.handles, help="extra frames each side (default %(default)s)")
     p.add_argument("--crop-budget", type=float, default=d.crop_budget,
-                   help="track mode: the most it may zoom in (default %(default)s; 0 = no limit, needs --smoother gauss)")
+                   help="track mode: the most it may zoom in (default %(default)s; 0 = no limit, and --smoother gauss)")
     p.add_argument("--smoother", choices=["l1", "gauss"], default=d.smoother)
     p.add_argument("--track-region", choices=["whole", "edges"], default=d.track_region,
                    help="track mode: follow the whole frame, or only its edges (holds a close-up on the background, "
@@ -81,7 +81,7 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("batch", help="stabilise many shots, several at a time; resumes where it stopped")
     p.add_argument("shots", type=Path, help='shots.json: [{"name", "src", "in", "out"}]')
     p.add_argument("job", type=Path, help="job directory to write")
-    p.add_argument("--jobs", type=int, default=2, help="shots at once, about 5 GB of memory each at 4K (default 2)")
+    p.add_argument("--jobs", type=int, default=2, help="shots at once, about 6 GB of memory each at 4K (default 2)")
     p.add_argument("--no-render", action="store_true")
     p.add_argument("--gyro-cal-from", type=Path, help="reuse the gyro calibrations of an earlier job of the same show")
     add_shot_options(p)
@@ -116,12 +116,14 @@ def main(argv: list[str] | None = None) -> int:
             stabilise(a.clip, a.in_frame, out, a.output, options(a), render_video=not a.no_render)
         elif a.cmd == "batch":
             from .batch import run_batch
+            if not a.shots.exists():
+                raise SystemExit(f"{a.shots}: no such file")
             rows = run_batch(a.shots, a.job, options(a), a.jobs, not a.no_render, a.gyro_cal_from)
             return 0 if all(not r["status"].startswith("failed") for r in rows) else 1
     except FileNotFoundError as e:
         if e.filename in ("ffmpeg", "ffprobe"):
             raise SystemExit("gigsteady needs ffmpeg and ffprobe on the PATH: brew install ffmpeg") from None
-        raise
+        raise SystemExit(f"{e.filename}: no such file" if e.filename else str(e)) from None
     except subprocess.CalledProcessError as e:
         if e.cmd and Path(str(e.cmd[0])).name in ("ffmpeg", "ffprobe"):
             raise SystemExit(f"{Path(e.cmd[0]).name} couldn't read {getattr(a, 'clip', 'a source file')}"

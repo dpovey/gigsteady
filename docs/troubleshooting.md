@@ -33,6 +33,11 @@ Lower values also repair less: at 0.35 one of our two test shots lost part of it
 Look at that frame's `matched` column in the `.csv`. A 0 means it couldn't be registered and was filled in from its
 neighbours. A blackout or hard flash during a fast move can do this on a camera without gyro.
 
+## The gyro wasn't used
+
+The report's `gyro` says why. `unavailable: the gyro reader gs-gyro is missing` means it was installed without Rust, or with
+`GIGSTEADY_NO_GYRO`: reinstall with Rust. `rejected` means the shot didn't fit its own gyro well enough: run it in a batch.
+
 ## It is too tight
 
 Lower `--crop-budget`. In lock mode the crop is what the shake needs; one large bump sets it for the whole shot, so
@@ -45,7 +50,7 @@ cut the bump out.
 | `gigsteady needs ffmpeg and ffprobe` | `brew install ffmpeg` |
 | `... would leave less than 25 GB` | write to another disk, or lower `--min-free-gb` |
 | `prores_videotoolbox is not available here` | nothing: it uses ffmpeg's software encoder, which is slower |
-| `the gyro reader gs-gyro is missing` | reinstall without `GIGSTEADY_NO_GYRO`, with Rust present, or use `--no-gyro` |
+| `... frames at once need about ... GB of memory` | stabilise the clip in parts with `--in` and `--out` |
 
 ## Known limits
 

@@ -68,15 +68,28 @@ def region_steps(g: np.ndarray, regions: list, min_cc: float = 0.4) -> list[tupl
 
 def step(a: np.ndarray, b: np.ndarray, mask: np.ndarray, min_cc: float):
     """(warp a -> b or None, correlation) for two prepped frames. ECC from no movement finds steps up to about 7 px
-    (28 px at 4K); past that, or when it fails, it starts again from the shift phase correlation finds."""
+    (28 px at 4K); past that, or when it fails, it starts again from the shift phase correlation finds.
+
+    That shift can be a sweeping light's, not the camera's. So a retried fit must be near perfect, or the picture must
+    match nowhere when held still: under moving lights, a still set shows through."""
     W, cc = ecc(a, b, mask, np.eye(2, 3, dtype=np.float32))
     if W is None or cc < min_cc:
         window = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)
         (dx, dy), _ = cv2.phaseCorrelate(a * window, b * window)     # given a window, OpenCV multiplies a and b in place
         W2, cc2 = ecc(a, b, mask, np.array([[1, 0, dx], [0, 1, dy]], np.float32))
-        if W2 is not None and cc2 > cc:
+        if W2 is not None and cc2 > cc and (cc2 >= SURE or still_match(a, b) < STILL):
             W, cc = W2, cc2
     return (W if W is not None and cc >= min_cc else None), cc
+
+
+SURE, STILL = 0.9, 0.1
+
+
+def still_match(a: np.ndarray, b: np.ndarray, rows: int = 4, cols: int = 6) -> float:
+    """How well two prepped frames match without moving either: the median correlation over a grid of tiles."""
+    tiles = [(ta, tb) for ra, rb in zip(np.array_split(a, rows), np.array_split(b, rows))
+             for ta, tb in zip(np.array_split(ra, cols, 1), np.array_split(rb, cols, 1))]
+    return float(np.median([float(cv2.matchTemplate(x, y, cv2.TM_CCOEFF_NORMED)[0, 0]) for x, y in tiles]))
 
 
 def _filled(steps: list, corr: list, n: int) -> tuple:

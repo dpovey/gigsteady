@@ -63,7 +63,7 @@ only-include = ["src/gigsteady", "rust/gs-gyro/src", "rust/gs-gyro/Cargo.toml", 
 testpaths = ["tests"]
 pythonpath = ["tests"]
 markers = [
-    "footage: needs the sample media (set GIGSTEADY_MEDIA_BOTTB / GIGSTEADY_MEDIA_SYD26, see tests/regress/media.py); slow",
+    "footage: needs the sample media (see tests/regress/media.py); slow",
     "records(path, ...): reads recorded fixtures that aren't in this repository (tests/records.py); skips without them",
 ]
 addopts = "-m 'not footage'"

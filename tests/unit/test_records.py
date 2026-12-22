@@ -7,7 +7,6 @@ import pytest
 import records as rp
 
 REPO = Path(__file__).resolve().parents[2]
-DRIVES = tuple("/Volumes/" + d for d in ("BOTTB", "Media", "show-2026", "Supp1Tb", "External Storage", "Extreme SSD"))
 DRIVE_PATH_ALLOWED = {
     "tests/regress/media.py",              # maps the paths in recorded shot lists to this machine's folders
     "tests/unit/test_no_personal_paths.py",
@@ -51,7 +50,7 @@ def test_no_answer_key_is_tracked():
 
 @needs_git
 def test_no_file_names_a_media_drive():
-    found = set(_git("grep", "-l", "-I", "-F", *[a for d in DRIVES for a in ("-e", d)]))
+    found = set(_git("grep", "-l", "-I", "-F", "/Volumes/", "--", ":!rust/vendor"))
     assert found <= DRIVE_PATH_ALLOWED | {"tests/unit/test_records.py"}, sorted(found - DRIVE_PATH_ALLOWED)
 
 

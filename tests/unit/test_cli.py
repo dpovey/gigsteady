@@ -1,5 +1,8 @@
 import json
+import subprocess
+from pathlib import Path
 
+import numpy as np
 import pytest
 
 from gigsteady import cli
@@ -59,3 +62,52 @@ def test_a_range_outside_the_clip_is_refused(coded_clips, tmp_path, span):
 def test_a_batch_with_a_failed_shot_exits_1(coded_clips, tmp_path):
     (tmp_path / "s.json").write_text(json.dumps([{"name": "x", "src": str(tmp_path / "gone.mp4"), "in": 0, "out": 9}]))
     assert cli.main(["batch", str(tmp_path / "s.json"), str(tmp_path / "job"), "--no-gyro", "--min-free-gb", "0"]) == 1
+
+
+def test_probe_describes_a_clip(coded_clips, capsys):
+    assert cli.main(["probe", coded_clips["h264_2997"]]) == 0
+    out = capsys.readouterr().out
+    assert "640x360" in out and "29.97 fps" in out and "300 frames, 10.0 s" in out
+
+
+def test_the_source_is_never_the_output(coded_clips, tmp_path):
+    src = tmp_path / "a.mov"
+    src.write_bytes(Path(coded_clips["h264_25"]).read_bytes())
+    (tmp_path / "link.mov").symlink_to(src)
+    for out in ("a.mov", "link.mov"):
+        with pytest.raises(SystemExit, match="is the source"):
+            cli.main(["stabilise", str(src), "-o", str(tmp_path / out)])
+    assert src.read_bytes() == Path(coded_clips["h264_25"]).read_bytes()
+
+
+@pytest.mark.parametrize("argv, says", [
+    (["stabilise", "CLIP", "-o", "out.mp4"], "name it .mov"), (["batch", "none.json", "job"], "none.json: no such file")])
+def test_an_ordinary_mistake_is_one_line(coded_clips, argv, says):
+    with pytest.raises(SystemExit, match=says):
+        cli.main([coded_clips["h264_25"] if a == "CLIP" else a for a in argv])
+
+
+def test_a_range_too_long_for_memory_is_refused():
+    from types import SimpleNamespace
+    from gigsteady.pipeline import check_memory
+    hd = SimpleNamespace(width=3840, height=2160)
+    check_memory(1500, hd)
+    with pytest.raises(SystemExit, match="in parts"):
+        check_memory(10 ** 7, hd)
+
+
+def test_a_portrait_phone_clip_comes_out_upright(coded_clips, tmp_path):
+    """Phones store a sideways picture and a rotation tag."""
+    from conftest import read_code
+    from gigsteady import io
+    from gigsteady.probe import probe
+    src = str(tmp_path / "r.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-display_rotation", "90", "-i", coded_clips["h264_25"], "-c", "copy", src],
+                   check=True)
+    c = probe(src)
+    assert (c.width, c.height) == (360, 640) and c.rotation in (90, 270)
+    frames = list(io.read_rgb48(src, 37, 3))
+    assert frames[0].shape == (640, 360, 3)
+    turned = [np.rot90((f[..., 1] >> 8).astype(np.uint8), -1 if c.rotation == 90 else 1) for f in frames]
+    assert [read_code(f) for f in turned] == [37, 38, 39]
+    assert io.decode_gray(src, 0, 1).shape[1:] == (1706, 960)

@@ -243,6 +243,25 @@ def test_load_reads_f_ref_and_accepts_files_without_it(tmp_path):
         assert calib.load(f, str(src)).f_ref == want
 
 
+def test_check_gyro_passes_a_steadied_background_and_fails_a_shaken_one(monkeypatch):
+    from gigsteady.eval import gyro_cross as X
+    from gigsteady.gyro import calib
+    rng, t, g, frame_t, steps = _synthetic(5)
+    Y = steps @ M_TRUE
+    monkeypatch.setattr(X, "window", lambda *a: (t, g, None, frame_t))
+    monkeypatch.setattr(calib, "focal_ratio", lambda *a: None)
+    path = np.vstack([[0, 0], np.cumsum(Y[:, :2], 0)]) * 4
+    smooth = np.column_stack([np.convolve(np.pad(path[:, k], 20, mode="edge"), np.ones(41) / 41, "valid") for k in (0, 1)])
+    n = len(path)
+    d = {"name": "s", "fps": 25, "sp": np.vstack([[0, 0, 0, 1], np.column_stack([Y, np.ones(len(Y))])]), "px": 4,
+         "good": np.ones(n, bool), "corr": np.ones(n), "exp": float("nan"), "fit": {"r2": 0.9},
+         "rep": {"src": "x", "start": 0, "frames": n, "handle_in": 0, "in": 0, "out": n, "gyro": "used"}}
+    cal = calib.Cal(M_TRUE, 0.02, None)
+    good, bad = X.check({**d, "p": smooth - path}, cal), X.check({**d, "p": path - smooth}, cal)
+    assert good["bg_shake_source"] > 3 and good["verdict"] == "pass" and good["bg_shake_output"] < 0.3 * good["bg_shake_source"]
+    assert bad["verdict"].startswith("FAIL: background")
+
+
 FAKE_GS_GYRO = """#!/bin/sh
 for e in imu:7 ibis:6 frames:4 focal:2; do
   python3 -c "import struct,sys;sys.stdout.buffer.write(struct.pack('<d',40.0)+struct.pack('<d',35.0)*(${{e#*:}}-1))" > "$2.${{e%:*}}"
