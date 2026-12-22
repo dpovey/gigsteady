@@ -9,8 +9,8 @@ jobs:
   test:
     runs-on: macos-latest      # Apple Silicon: the only platform gigsteady supports
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
       - name: ffmpeg
         run: brew install ffmpeg
       - name: Unit tests

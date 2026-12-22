@@ -72,9 +72,7 @@ def test_no_deblur_ghost_through_haze():
     """People moving behind haze were blended from neighbouring frames.
     Ghost in the people box on de-blurred frames (10-bit codes, max/mean): gate off 10.3/2.3, 0.5 1.5/0.7,
     0.4 1.3/0.5 (the default; 0.35 and below lose the SD_unstab_308139 burst repair)."""
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
-    from ghost_check import ghost
+    from ghost import ghost
     dev = dev_dir()
     plain, fused = dev / "t_155859_plain.mov", dev / "t_155859_fuse.mov"
     stabilise(SD, 65899, 66004, plain, Options(handles=0, fuse=0))
