@@ -17,7 +17,7 @@ The first public beta.
 **Fixed**
 
 - GPU de-blur crashed on sizes other than 1080p and 4K.
-- Track mode lost a step bigger than about 7 px at 960 px wide (28 px at 4K), and the picture jumped there.
+- Track mode lost a step bigger than about 7 px at 960 px wide (28 px at 4K), and the picture jumped there. Fast pans are now followed.
 - `-o` naming the source replaced the source. It is refused.
 - Clips with a variable frame rate lost their end. They are refused, with the command that converts them.
 - A range too long for the Mac's memory is refused at the start.

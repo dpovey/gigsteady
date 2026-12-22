@@ -1,16 +1,17 @@
-"""Reference shots with known results (pit-stabilise README). Needs the media drives: pytest -m footage, and the
+"""Reference shots with known results. Needs the media drives: pytest -m footage, and the
 recorded shot lists and prototype paths (records repo)."""
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from gigsteady import io
+from gigsteady import io, track
 from gigsteady.lock import analyse_lock
 from gigsteady.pipeline import Options, stabilise
 from gigsteady.probe import probe
-from records import records_path
+from gigsteady.register import to_matrix
 from gigsteady.track import analyse_track
+from records import records_path
 from fixture_io import find_shot, read_motion
 from media import dev_dir, local, syd26
 
@@ -41,7 +42,10 @@ def test_lock_path_parity(name):
     pytest.param(n, sh, sm, marks=needs_records(sh, f"proto_paths/{n}.csv"))
     for n, sh, sm in (("PP_rec297197", "v2_photopit_shots.json", "gauss"),
                       ("HARD00_src26401", "pit_hard_shots.json", "l1"))])
-def test_track_path_parity(name, shots, smoother):
+def test_track_path_parity(name, shots, smoother, monkeypatch):
+    """The recorded paths are from before a failed match was tried again (track.step), so that is switched off."""
+    monkeypatch.setattr(track, "SURE", 9)
+    monkeypatch.setattr(track, "STILL", -9)
     s = find_shot(FIX / shots, name)
     _, _, ref = proto(name)
     src = local(s["src"])
@@ -49,6 +53,21 @@ def test_track_path_parity(name, shots, smoother):
     g = io.decode_gray(src, s["start"], s["n"])
     r = analyse_track(g, c.width / g.shape[2], c.width, c.height, budget=1.10, smoother=smoother)
     assert np.abs(r.p[:, :2] * 4 - ref).max() < 0.5
+
+
+@pytest.mark.records(FIX / "pit_hard_shots.json")
+def test_a_whip_pan_is_followed():
+    """SIFT features put these steps at 66-70 px across (analysis size); without the second try they were filled in as 13."""
+    s = find_shot(FIX / "pit_hard_shots.json", "HARD00_src26401")
+    sp, good, _ = track.picture_steps(io.decode_gray(local(s["src"]), 26426, 30))
+    whip = [track_centre(sp[f - 26426])[0] for f in (26436, 26437)]
+    assert min(whip) > 60 and max(whip) < 80 and good.mean() > 0.6
+
+
+def track_centre(p) -> np.ndarray:
+    """How far a step moves the middle of the 960x540 picture."""
+    W = np.asarray(to_matrix(*p))[:2]
+    return W @ np.array([480, 270, 1]) - np.array([480, 270])
 
 
 def test_sd_unstab_308139_burst_and_wobble():
