@@ -1,4 +1,4 @@
-"""gigsteady eval cover: how much tighter than framed each cut will be, from the items' properties, before a render."""
+"""gigsteady resolve cover: how much tighter than framed each cut will be, from the items' properties, before a render."""
 import json
 
 import pytest
@@ -66,10 +66,10 @@ def test_through_the_cli(tmp_path, capsys):
     sj.write_text(json.dumps([_shot("A", 100), _shot("B", 200), _merged()]))
     props = {"A": _props(ZoomX=1.5, ZoomY=1.5, Tilt=-543.0), "B": _props(), "T_te@300": _props(ZoomX=1.2, ZoomY=1.2)}
     pj.write_text(json.dumps(props))
-    assert main(["eval", "cover", str(sj), str(pj)]) == 0
+    assert main(["resolve", "cover", str(sj), str(pj)]) == 0
     out = capsys.readouterr().out
     assert out.count("editor to choose") == 1 and "10.2%" in out and "1 other cuts" in out
     d = json.loads((tmp_path / "shots.cover.json").read_text())
     assert [c["name"] for c in d["cuts"]] == ["A", "T_te@300", "T_te@320"]
     pj.write_text(json.dumps({"A": props["A"]}))
-    assert main(["eval", "cover", str(sj), str(pj)]) == 1
+    assert main(["resolve", "cover", str(sj), str(pj)]) == 1

@@ -143,7 +143,7 @@ def test_item_from_dict_reads_both_list_formats():
 
 
 def test_place_helpers_cover_cost_group_and_cdl_readback():
-    from gigsteady.resolve.place import cdl_matches, cover_extra, group_for
+    from gigsteady.resolve.place import cdl_diff, cover_extra, group_for
     assert cover_extra(1.485, 1.5, 1.10) == pytest.approx(1.485 / (1.5 / 1.10))        # ~8.9% tighter (pan -928)
     assert cover_extra(1.0, 1.0, 1.10) == pytest.approx(1.0)                           # unzoomed: no cost beyond the crop
     assert group_for("CAM A grp", "CAM A", ["CAM A"]) == ("CAM A grp", "original")
@@ -157,9 +157,8 @@ def test_place_helpers_cover_cost_group_and_cdl_readback():
         def GetCDL(self, i):
             return self.c[i - 1]
     a = It([{"Slope": "1 1 1"}, {"Slope": "1.1 1 1"}])
-    assert cdl_matches(a, It([{"Slope": "1 1 1"}, {"Slope": "1.1 1 1"}]), 2)
-    assert not cdl_matches(a, It([{"Slope": "1 1 1"}, {"Slope": "1 1 1"}]), 2)
-    assert cdl_matches(object(), object(), 2)                                          # no GetCDL: LUT check only
+    assert not cdl_diff(a, It([{"Slope": "1 1 1"}, {"Slope": "1.1 1 1"}]), 2)
+    assert cdl_diff(a, It([{"Slope": "1 1 1"}, {"Slope": "1 1 1"}]), 2)
 
 
 def test_manifest_problem_names_what_to_do():

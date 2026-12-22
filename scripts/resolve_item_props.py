@@ -1,6 +1,6 @@
 """Read-only: transform/crop/stabiliser properties of the given shots' items on the current timeline, by unique id, else
 by record range (a cut list may carry no ids). Keyed by shot name; a shot merged across a through-edit gives one entry
-per part, "<name>@<record_start>". `gigsteady eval cover` reads the output.
+per part, "<name>@<record_start>". `gigsteady resolve cover` reads the output.
 Usage: /usr/bin/python3 scripts/resolve_item_props.py <shots.json> > props.json"""
 import json
 import sys

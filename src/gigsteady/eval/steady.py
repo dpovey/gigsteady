@@ -17,10 +17,6 @@ from ..track import picture_steps, camera_path
 KER = cv2.getGaussianKernel(19, 3).ravel()
 
 
-def _k(path):
-    return 3840 / 960 * probe(path).width / 3840
-
-
 def smooth_rms(xy: np.ndarray) -> float:
     sm = np.column_stack([np.convolve(np.pad(xy[:, k], 9, mode="edge"), KER, "valid") for k in range(2)])
     return float(np.sqrt(((xy - sm) ** 2).sum(1).mean()))

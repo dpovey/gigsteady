@@ -19,4 +19,5 @@ def test_shows_angle_accepts_the_renamed_item():
 
 def test_angle_and_tag():
     assert angle_of("Clip - Static Desk Render 86.mov") == "Static Desk" and tag("Static Desk") == "SD"
-    assert tag("Stage Right") == "StageRight"
+    assert tag("Cam A") == "CamA" and tag("GoPro") == "GoPro"
+    assert tag("Stage Right") == "SR"

@@ -1,8 +1,8 @@
 """Shot list for gigsteady batch from a Resolve FCPXML export and the API item list (scripts/resolve_items.py).
 
-Usage: /usr/bin/python3 scripts/shots_from_fcpxml.py <Info.fcpxml> <items.json> <out_shots.json> [angle ...]
+Usage: /usr/bin/python3 scripts/shots_from_fcpxml.py <Info.fcpxml> <items.json> <out_shots.json> <angle> [<angle> ...]
        [--through-edits neither|render-all]
-Each main-track item whose angle is listed (default Static Desk, Photo Pit) becomes {name, src, in, out, record...}.
+Each main-track item whose angle is listed becomes {name, src, in, out, record...}.
 Items whose angle or record range disagree between the FCPXML and the API stop the run.
 
 Through-edits (rule a, gigsteady.edits): adjacent items of one camera take are one shot. If every part can be
@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from gigsteady.resolve.fcpxml import Project  # noqa: E402
+from gigsteady.resolve.names import tag  # noqa: E402
 from gigsteady.edits import Item, apply_through_edits  # noqa: E402
 
 args = sys.argv[1:]
@@ -26,7 +27,9 @@ if "--through-edits" in args:
     policy = args[i + 1]
     del args[i:i + 2]
 fcp, items_p, out_p = args[:3]
-angles = args[3:] or ["Static Desk", "Photo Pit"]
+angles = args[3:]
+if not angles:
+    sys.exit(__doc__)
 P = Project(fcp)
 d = json.loads(Path(items_p).read_text())
 shots, every = [], []
@@ -44,9 +47,8 @@ for it in d["items"]:
                       dynamic_zoom=bool(it.get("dynamic_zoom")), name=it["name"]))
     if ang not in angles or not r["path"]:
         continue
-    tag = "SD" if ang == "Static Desk" else "PP" if ang == "Photo Pit" else ang.replace(" ", "")
     n = it["end"] - it["start"]
-    shots.append({"name": f"{tag}_rec{it['start']}", "src": r["path"], "in": r["src_frame"], "out": r["src_frame"] + n,
+    shots.append({"name": f"{tag(ang)}_rec{it['start']}", "src": r["path"], "in": r["src_frame"], "out": r["src_frame"] + n,
                   "record_start": it["start"], "record_end": it["end"], "track": it["track"], "item_id": it["id"],
                   "angle": ang, "angle_transform": r["angle_transform"], "item_transform": r["item_transform"]})
 shots, decisions = apply_through_edits(shots, every, policy)

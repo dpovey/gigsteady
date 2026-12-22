@@ -9,7 +9,7 @@ from gigsteady import io
 from gigsteady.lock import analyse_lock
 from gigsteady.pipeline import Options, stabilise
 from gigsteady.probe import probe
-from gigsteady.records import records_path
+from records import records_path
 from gigsteady.track import analyse_track
 from fixture_io import find_shot, read_motion
 from media import dev_dir, local, syd26
@@ -69,7 +69,7 @@ def test_sd_unstab_308139_burst_and_wobble():
 
 
 def test_no_deblur_ghost_through_haze():
-    """good 4 u SD_rec155859 (Dean, 2026-11-03): people moving behind haze were blended from neighbouring frames.
+    """People moving behind haze were blended from neighbouring frames.
     Ghost in the people box on de-blurred frames (10-bit codes, max/mean): gate off 10.3/2.3, 0.5 1.5/0.7,
     0.4 1.3/0.5 (the default; 0.35 and below lose the SD_unstab_308139 burst repair)."""
     import sys

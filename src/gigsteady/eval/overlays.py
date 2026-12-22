@@ -19,7 +19,7 @@ static-black run on any border line was 1.7% of the line, where a black edge run
 Not caught: fill that moves (a stabiliser crop that fails on some frames only; gigsteady's warp reflects, so its own
 outputs have none), fill thinner than about 2 lines at 4K, and a corner wedge shorter than RUN_MIN of the side.
 
-usage: gigsteady eval overlays <job> [--state <job>/place_state.json | place_track_state.json] [--frames 5]
+usage: gigsteady resolve overlays <job> [--state <job>/place_state.json | place_track_state.json] [--frames 5]
        [--threshold 0.1] [--out <dir>]     writes overlays.json and overlays_sheet.jpg (default <job>/report)
        exit 1 when an overlay fails, 2 when there is nothing to check
 With --grade-render <render> --record-in N it checks the overlays' grade on pixels instead (eval/overlay_grade.py).
@@ -231,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     if any(x == "--grade-render" or x.startswith("--grade-render=") for x in argv):             # the grade on pixels (eval.overlay_grade), not the black-edge check
         from . import overlay_grade
         return overlay_grade.main(argv)
-    ap = argparse.ArgumentParser(prog="gigsteady eval overlays", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="gigsteady resolve overlays", description=__doc__.split("\n\n")[0])
     ap.add_argument("job", type=Path, help="job directory (manifest.json from scripts/manifest.py)")
     ap.add_argument("--state", type=Path, help="place_state.json or place_track_state.json: measure as placed")
     ap.add_argument("--frames", type=int, default=5, help="frames sampled per overlay (first ... last)")

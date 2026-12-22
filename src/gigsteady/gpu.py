@@ -1,31 +1,21 @@
-"""GPU (Apple Metal via PyTorch MPS) versions of the 4K warp and the temporal fusion.
+"""The 4K stabilising warp and the de-blur (fusion.py) on the GPU: Apple Metal through PyTorch MPS.
 
-Same algorithm as fuse.py (see its docstring); what moves to the GPU is the per-pixel work: the
-4K stabilising warp, half-res luminance / crispness / coarse maps and their blurs, the neighbour
-resampling, the weights and the blend. Sub-pixel ECC alignment of each neighbour stays on the CPU,
-on 960 px images (cheap, and OpenCV's ECC has no GPU counterpart here).
-
-Differences from the CPU path: the 4K warp is bicubic (grid_sample) rather than Lanczos-4, and the
-motion-mask dilation is a 31 px square rather than an ellipse.
+Per-pixel work runs on the GPU. The sub-pixel alignment of each neighbour stays on the CPU, on 960 px images, where it
+is cheap. The one difference from the CPU path is the warp: bicubic (grid_sample) here, Lanczos-4 there.
 """
-from collections import OrderedDict
-
 import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .fusion import (AW, CONTRAST_FLOOR, DILATE, LUMA_FLOOR, MAX_RATIO, MIN_SIM, MIN_WEIGHT, TemporalFuser, crispness)
 from .prep import prep
-from .register import ecc
-
-AW = 960
 
 DEV = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 LUMA = torch.tensor([0.2126, 0.7152, 0.0722], device=DEV).view(1, 3, 1, 1)
 SOBEL = torch.tensor([[[[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]]], [[[-1, -2, -1], [0, 0, 0], [1, 2, 1]]]],
                      dtype=torch.float32, device=DEV)
 _kernels: dict = {}
-CONTRAST_FLOOR = 0.005  # ~5 10-bit codes: below this, local contrast is noise
 
 
 def gauss(x: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -84,10 +74,10 @@ def warp_full(full: torch.Tensor, A: np.ndarray) -> torch.Tensor:
 
 
 class Frame:
-    __slots__ = ("full", "Y", "E", "coarse", "crisp", "Q")
+    __slots__ = ("full", "width", "Y", "E", "coarse", "crisp", "Q")
 
     def __init__(self, full: torch.Tensor):
-        self.full = full
+        self.full, self.width = full, full.shape[-1]
         half = F.avg_pool2d(full, 2)
         self.Y = (half * LUMA).sum(1, keepdim=True)
         g = gauss(self.Y, 1.5)
@@ -99,77 +89,45 @@ class Frame:
         if hw == 2 * AW:  # 4K: quarter res is exactly 960 wide
             q = F.avg_pool2d(ye, 2)[0].cpu().numpy()
         else:
-            ah = int(round(hh * AW / hw / 2)) * 2
-            q = F.interpolate(ye, size=(ah, AW), mode="area")[0].cpu().numpy()
-        k = q[1].size // 20
-        self.crisp = float(np.partition(q[1], -k, axis=None)[-k:].mean())
+            size = (AW, int(round(hh * AW / hw / 2)) * 2)      # Metal has no area resize by a fraction
+            q = [cv2.resize(im, size, interpolation=cv2.INTER_AREA) for im in ye[0].cpu().numpy()]
+        self.crisp = crispness(q[1])
         self.Q = prep(q[0] * 255.0)
 
 
-class FuserGPU:
-    def __init__(self, radius=4, sharp=8.0, denoise=0.0, tau=0.06, min_gain=0.05, contrast=0.4):
-        self.radius, self.sharp, self.denoise, self.tau, self.min_gain = radius, sharp, denoise, tau, min_gain
-        self.contrast = contrast
-        self.cache: "OrderedDict[int, Frame]" = OrderedDict()
-        self.stats = {"frames": 0, "fused": 0, "pairs": 0}
-
-    def add(self, idx: int, warped_full: torch.Tensor) -> None:
-        self.cache[idx] = Frame(warped_full)
-
-    def drop_before(self, idx: int) -> None:
-        for k in [k for k in self.cache if k < idx]:
-            del self.cache[k]
+class FuserGPU(TemporalFuser):
+    FRAME = Frame
 
     @torch.no_grad()
-    def output(self, t: int) -> torch.Tensor:
-        self.stats["frames"] += 1
-        c = self.cache[t]
-        js = [j for j in range(t - self.radius, t + self.radius + 1) if j != t and j in self.cache]
-        if self.denoise == 0:
-            js = [j for j in js if self.cache[j].crisp > c.crisp * (1 + self.min_gain)]
-        if not js:
-            return c.full
-        FH, FW = c.full.shape[-2:]
-        HH, HW = c.Y.shape[-2:]
-        L = smooth_half(c.Y, 6) + 0.01
-        warps, aligned = [], []
-        for j in js:
-            n = self.cache[j]
-            self.stats["pairs"] += 1
-            W, cc = ecc(c.Q, n.Q, None, np.eye(2, 3, dtype=np.float32))  # n(W x) ~ c(x), 960 px
-            if W is None or cc < 0.5 or np.hypot(W[0, 2], W[1, 2]) > 4:
-                W = np.eye(2, 3, dtype=np.float32)
-            Wh = W.astype(np.float64).copy()
-            Wh[:, 2] *= HW / AW
-            aligned.append(sample(torch.cat([n.Y, n.E, n.coarse], 1), Wh, "bilinear"))
-            Wf = W.astype(np.float64).copy()
-            Wf[:, 2] *= FW / AW
-            warps.append(Wf)
+    def weights(self, c, ns, warps):
+        L = smooth_half(c.Y, 6) + LUMA_FLOOR
+        aligned = [sample(torch.cat([n.Y, n.E, n.coarse], 1), W, "bilinear") for n, W in zip(ns, warps)]
         moving = torch.zeros_like(c.Y, dtype=torch.bool)
-        if self.contrast > 0:  # motion relative to local contrast: catches people moving behind haze (bright, flat)
+        if self.contrast > 0:  # motion against local contrast: catches people moving behind haze (bright, flat)
             C = smooth_half((c.Y - c.coarse) ** 2, 8).sqrt() + CONTRAST_FLOOR
         for a in aligned:
-            dc = (a[:, 2:3] - c.coarse).abs()
-            moving |= dc / L > self.tau
+            d = (a[:, 2:3] - c.coarse).abs()
+            moving |= d / L > self.tau
             if self.contrast > 0:
-                moving |= dc / C > self.contrast
-        moving = F.max_pool2d(moving.float(), 31, stride=1, padding=15) > 0
-        weights = []
+                moving |= d / C > self.contrast
+        moving = F.max_pool2d(moving.float(), DILATE, stride=1, padding=DILATE // 2) > 0
+        out = []
         for a in aligned:
             d = smooth_half((a[:, 0:1] - c.Y).abs(), 3) / L
             sim = torch.exp(-(d / self.tau) ** 2)
-            sim = torch.where((sim < 0.3) | moving, torch.zeros_like(sim), sim)
-            r = ((a[:, 1:2] / c.E) ** self.sharp).clamp(1 / 16, 16.0)
-            weights.append(sim * torch.where(r > 1, self.denoise + (r - 1), self.denoise * r))
-        if float(torch.stack(weights).sum(0).max()) < 0.02:
-            return c.full
-        self.stats["fused"] += 1
-        acc, tot = c.full.clone(), torch.ones_like(c.Y[:, :1])
-        tot = F.interpolate(tot, size=(FH, FW), mode="nearest")
-        for j, w, Wf in zip(js, weights, warps):
-            if float(w.max()) < 0.02:
+            sim = torch.where((sim < MIN_SIM) | moving, torch.zeros_like(sim), sim)
+            r = ((a[:, 1:2] / c.E) ** self.sharp).clamp(1 / MAX_RATIO, MAX_RATIO)
+            out.append(sim * torch.where(r > 1, self.denoise + (r - 1), self.denoise * r))
+        return out if float(torch.stack(out).sum(0).max()) >= MIN_WEIGHT else None
+
+    @torch.no_grad()
+    def blend(self, c, ns, weights, warps):
+        size = c.full.shape[-2:]
+        acc, tot = c.full.clone(), torch.ones((1, 1, *size), device=c.full.device)
+        for n, w, W in zip(ns, weights, warps):
+            if float(w.max()) < MIN_WEIGHT:
                 continue
-            wf = F.interpolate(w, size=(FH, FW), mode="bilinear", align_corners=False)
-            acc += sample(self.cache[j].full, Wf, "bicubic").clamp(0, 1) * wf
+            wf = F.interpolate(w, size=size, mode="bilinear", align_corners=False)
+            acc += sample(n.full, W, "bicubic").clamp(0, 1) * wf
             tot += wf
         return acc / tot

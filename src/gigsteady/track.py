@@ -5,7 +5,7 @@ steps, or from the gyro when the camera recorded one (gyro.fuse), so a lighting 
 
 Smoother "l1" (default, paths.plan): the least-jerk path that never needs more crop than the budget; held still
 where it can be, constant-speed pans, smooth eases between. "gauss": one Gaussian sigma for the whole shot,
-lowered until the crop fits the budget (the method the prototype's approved V2 Photo Pit renders used).
+lowered until the crop fits the budget.
 """
 from dataclasses import dataclass, field
 from typing import Callable
@@ -15,7 +15,7 @@ import numpy as np
 
 from .paths import plan
 from .prep import prep
-from .register import ecc, params
+from .register import ecc, in_chunks, params
 from .warp import needed_zoom
 
 
@@ -38,28 +38,45 @@ def picture_steps(g: np.ndarray, min_cc: float = 0.4, region: np.ndarray | None 
 
 
 def region_steps(g: np.ndarray, regions: list, min_cc: float = 0.4) -> list[tuple]:
-    """picture_steps for several regions (None: the whole frame) in one pass, two prepped frames held at a time."""
+    """picture_steps for several regions (None: the whole frame) in one pass."""
     insides = [None if r is None else r.astype(bool) for r in regions]
     if any(i is not None and not i.any() for i in insides):
         raise ValueError("picture_steps: empty region")
     n = len(g)
     if not n:
         raise ValueError("picture_steps: no frames")
-    steps, corr = [[np.eye(2, 3)] for _ in regions], [[1.0] for _ in regions]
-    a = prep(g[0])
-    for f in g[1:]:
-        b = prep(f)
-        blur = cv2.GaussianBlur(a, (0, 0), 3)
-        for r, inside in enumerate(insides):
-            if inside is None:
-                m = (blur > np.percentile(a, 60)).astype(np.uint8)
-            else:
-                m = ((blur > np.percentile(a[inside], 60)) & inside).astype(np.uint8)
-            W, cc = ecc(a, b, m, np.eye(2, 3, dtype=np.float32))
-            steps[r].append(W if W is not None and cc >= min_cc else None)
-            corr[r].append(cc)
-        a = b
-    return [_filled(s, c, n) for s, c in zip(steps, corr)]
+
+    def run(chunk):
+        out, a = [], prep(g[chunk[0] - 1])
+        for i in chunk:
+            b = prep(g[i])
+            blur = cv2.GaussianBlur(a, (0, 0), 3)
+            fits = []
+            for inside in insides:
+                if inside is None:
+                    m = (blur > np.percentile(a, 60)).astype(np.uint8)
+                else:
+                    m = ((blur > np.percentile(a[inside], 60)) & inside).astype(np.uint8)
+                fits.append(step(a, b, m, min_cc))
+            out.append(fits)
+            a = b
+        return out
+
+    fits = [[(np.eye(2, 3), 1.0)] * len(regions), *in_chunks(run, np.arange(1, n))]
+    return [_filled([f[r][0] for f in fits], [f[r][1] for f in fits], n) for r in range(len(regions))]
+
+
+def step(a: np.ndarray, b: np.ndarray, mask: np.ndarray, min_cc: float):
+    """(warp a -> b or None, correlation) for two prepped frames. ECC from no movement finds steps up to about 7 px
+    (28 px at 4K); past that, or when it fails, it starts again from the shift phase correlation finds."""
+    W, cc = ecc(a, b, mask, np.eye(2, 3, dtype=np.float32))
+    if W is None or cc < min_cc:
+        window = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)
+        (dx, dy), _ = cv2.phaseCorrelate(a * window, b * window)     # given a window, OpenCV multiplies a and b in place
+        W2, cc2 = ecc(a, b, mask, np.array([[1, 0, dx], [0, 1, dy]], np.float32))
+        if W2 is not None and cc2 > cc:
+            W, cc = W2, cc2
+    return (W if W is not None and cc >= min_cc else None), cc
 
 
 def _filled(steps: list, corr: list, n: int) -> tuple:

@@ -1,6 +1,6 @@
 [project]
 name = "gigsteady"
-version = "0.1.5"
+dynamic = ["version"]
 license = "MIT"
 authors = [{ name = "Dean Povey" }]
 description = "Concert-footage stabiliser: lock-off and tracked paths, gyro fusion, vibration de-blur; CLI and DaVinci Resolve script"
@@ -26,6 +26,9 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/gigsteady/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/gigsteady"]
 
@@ -38,8 +41,9 @@ only-include = ["src/gigsteady", "rust/gs-gyro/src", "rust/gs-gyro/Cargo.toml", 
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 markers = [
     "footage: needs the sample media (set GIGSTEADY_MEDIA_BOTTB / GIGSTEADY_MEDIA_SYD26, see tests/regress/media.py); slow",
-    "records(path, ...): reads the author's records at these paths (src/gigsteady/records.py); skips when absent, fails after the cutover where the records checkout exists",
+    "records(path, ...): reads recorded fixtures that aren't in this repository (tests/records.py); skips without them",
 ]
 addopts = "-m 'not footage'"

@@ -11,8 +11,7 @@
    With the job calibration, the picture is checked against the camera: when picture steps differ from the gyro's by
    more than DISAGREE_4K px (95th percentile), the picture is following a performer (a close-up), and the path is
    the gyro's alone ("gyro-only"). Fusing would take the slow part from the performer and the fast part from the
-   camera and track neither (WYWY A_rec109474, own R2 0.64); the picture alone pins the performer and moves the
-   background (A_rec107240). docs/KNOWN-ISSUES.md, 2026-12-06.
+   camera and track neither; the picture alone pins the performer and moves the background (docs/how-it-works.md).
 3. Complementary filter on the cumulative path: the picture keeps the slow part (real image motion, parallax, gyro
    drift), the gyro the fast part (exact at high frequency, blind to light), crossover 4 frames. Steps the picture
    couldn't match (strobe, blackout, light jump) come from the gyro.
@@ -24,6 +23,8 @@ import numpy as np
 
 from . import cache
 
+OFFSETS = np.arange(-0.08, 0.0801, 0.002)   # s, gyro against video
+MIN_CORR = 0.6        # a picture step this well matched is good enough to calibrate on
 R2_OWN = 0.8          # a shot's own calibration is trusted at or above this
 DISAGREE_4K = 20.0    # picture vs gyro step disagreement (95th percentile, 4K px) that means "following a performer"
 OWN_REL = 0.5         # with the shot's own calibration, the disagreement must also exceed this share of its motion
@@ -61,7 +62,7 @@ def calibrate(t, g, frame_t, dI, Y, ok):
     """Best (r2, offset s, M) over the offset search."""
     extra = [dI] if dI is not None else []
     best = None
-    for off in np.arange(-0.08, 0.0801, 0.002):
+    for off in OFFSETS:
         X = interval_angles(t, g, frame_t + off)
         A = np.column_stack([X, *extra, np.ones(len(X))])
         M, *_ = np.linalg.lstsq(A[ok], Y[ok], rcond=None)
@@ -87,10 +88,10 @@ def focal_mm(src: str, start: int, n: int, fps: Fraction) -> np.ndarray | None:
     """Lens focal length per frame (n,), mm, or None when the file doesn't give it."""
     ms = 1000.0 / float(fps)
     try:
-        a = cache.load(src, (start - 1) * ms, (start + n + 1) * ms).get("focal")
+        a = cache.load(src, (start - 1) * ms, (start + n + 1) * ms)["focal"]
     except (OSError, subprocess.CalledProcessError):
         return None
-    if a is None or not len(a):
+    if not len(a):
         return None
     return np.interp(np.arange(n), np.round(a[:, 0] / ms) - start, a[:, 1])
 
@@ -109,7 +110,7 @@ def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4
             return steps, {"gyro": "no samples in window"}
         rep["ibis"] = dI is not None
         extra = [dI] if dI is not None else []
-        Y, ok = steps[1:, :3], corr[1:] >= 0.6
+        Y, ok = steps[1:, :3], corr[1:] >= MIN_CORR
         if ok.sum() < 20:
             return steps, {**rep, "gyro": "too few picture matches to calibrate"}
         r2, off, M = calibrate(t, g, frame_t, dI, Y, ok)
@@ -125,7 +126,7 @@ def gyro_fuser(src: str, start: int, n: int, fps: Fraction, crossover: float = 4
             if s is not None:
                 rep["focal_ratio"] = [round(float(s.min()), 3), round(float(s.max()), 3)]
             elif cal.f_ref:
-                rep["focal_ratio"] = "unknown"      # used unscaled; batch redoes the shot once the length can be read
+                rep["focal_ratio"] = "unknown"      # used unscaled
             rep.update({"gyro_cal": "job", "r2_job": round(float(r2j), 3), "offset_ms": round(float(off) * 1000, 1)})
         elif cal is not None:
             return steps, {**rep, "gyro": "rejected", "gyro_cal": "mismatch: IBIS data differs from the job's"}

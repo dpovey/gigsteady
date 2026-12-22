@@ -40,6 +40,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .. import timecode
 from ..edits import matched_zoom, overlay_zoom
 from .names import shows_angle
 
@@ -152,14 +153,6 @@ def cdl_diff(orig, new, nodes: int) -> list[int]:
     """Nodes (1-based) whose CDL differs between orig and new."""
     key = lambda c: _cdl_key(c) if has_cdl(c) else None     # noqa: E731  identity and no CDL compare equal
     return [i for i in range(1, nodes + 1) if key(orig.GetCDL(i)) != key(new.GetCDL(i))]
-
-
-def cdl_matches(orig, new, nodes: int) -> bool:
-    """CopyGrades read-back for CDL grades (LUT paths alone don't show a CDL): every node's GetCDL equal. True when
-    the API has no GetCDL (older Resolve)."""
-    if not callable(getattr(orig, "GetCDL", None)):
-        return True
-    return not cdl_diff(orig, new, nodes)
 
 
 def cdl_args(node: int, c: dict) -> dict:
@@ -282,10 +275,6 @@ def node_signature(g) -> list:
             for i in range(1, g.GetNumNodes() + 1)]
 
 
-def frames_tc(frame: int, fps: int) -> str:
-    return f"{frame // (3600 * fps):02}:{frame // (60 * fps) % 60:02}:{frame // fps % 60:02}:{frame % fps:02}"
-
-
 def timeline_fps(tl) -> int:
     v = float(tl.GetSetting("timelineFrameRate") or 0)
     check(v > 0 and v == int(v), f"timeline frame rate {v}: only whole-number rates are handled")
@@ -305,7 +294,8 @@ def grab_drx(resolve, project, tl, orig, out_dir: Path, prefix: str, settle: flo
     still = album = cur = None
     try:
         check(resolve.OpenPage("color"), "could not open the Color page")
-        tl.SetCurrentTimecode(frames_tc(rec, timeline_fps(tl)))
+        drop = str(tl.GetSetting("timelineDropFrameTimecode")) == "1"
+        tl.SetCurrentTimecode(timecode.from_frames(rec, timeline_fps(tl), drop))
         for _ in range(tries):      # until the playhead has settled on the original and a still comes back
             sleep(settle)
             cur = tl.GetCurrentVideoItem()

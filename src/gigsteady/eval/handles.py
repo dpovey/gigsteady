@@ -16,7 +16,7 @@ Re-render shots are written to a shots list (default <job>/rerender_shots.json, 
 that `gigsteady batch` takes as it stands; render it into a new job directory, so no output is overwritten. A shot inside its output keeps the camera
 path planned for the old range: the path is planned over the whole window, so a trim doesn't change it.
 
-usage: gigsteady eval handles <job> <new shots.json> [--rerender <shots.json>] [--report <json>]
+usage: gigsteady resolve handles <job> <new shots.json> [--rerender <shots.json>] [--report <json>]
        exit 1 when a shot needs a re-render or has no output.
 """
 from __future__ import annotations
@@ -75,9 +75,9 @@ def check(shots: list[dict], outs: list[dict]) -> list[dict]:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="gigsteady eval handles", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="gigsteady resolve handles", description=__doc__.split("\n\n")[0])
     ap.add_argument("job", type=Path)
-    ap.add_argument("shots", type=Path, help="the new shots list (gigsteady shots / shots_from_fcpxml.py)")
+    ap.add_argument("shots", type=Path, help="the new shots list (gigsteady resolve shots / shots_from_fcpxml.py)")
     ap.add_argument("--rerender", type=Path, help="shots list of the re-renders (default <job>/rerender_shots.json)")
     ap.add_argument("--report", type=Path, help="JSON of every row (default: not written)")
     a = ap.parse_args(argv)

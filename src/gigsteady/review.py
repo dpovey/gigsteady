@@ -2,7 +2,7 @@
 
 Two kinds:
 - single: one job's results, original | stabilised. "Would you use this stabilised version in the cut?"
-- ab: the same shots from two versions (say prototype vs gigsteady), sides randomised per clip.
+- ab: the same shots from two versions (two settings, or two stabilisers), sides randomised per clip.
 
 Each clip is 1920x1080 H.264: top row the whole frame of both panels at 960x540, bottom row a 960x540 crop at
 native pixels (the frame centre unless --crop). Clips get neutral ids (S01, S02 ...) in random order, a few are
@@ -10,6 +10,7 @@ repeated unannounced, and the page shows no mode, crop, score or file name. What
 key.json, which the page never reads. Marks are kept in the browser and exported as a dated CSV; `unblind` joins
 an export with the key into a new file and leaves the export as it is.
 """
+import argparse
 import csv
 import datetime as dt
 import html
@@ -275,3 +276,43 @@ def unblind(review: Path, marks: Path) -> Path:
             w.writerow([r["clip"], c["name"], c["repeat_of"] or "", int(c.get("control", False)), left, right, *(r.get(q, "") for q in qs),
                         picked, r.get("note", ""), r.get("marked_at", "")])
     return out
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="gigsteady dev review", description="Build a blinded review page, or join its "
+                                 "exported marks with the key.",
+                                 usage="%(prog)s single <job> --out DIR\n"
+                                       "       %(prog)s ab <shots.json> --side NAME=DIR --side NAME=DIR --out DIR\n"
+                                       "       %(prog)s unblind <review dir> <marks.csv>")
+    ap.add_argument("kind", choices=["single", "ab", "unblind"])
+    ap.add_argument("source", type=Path, help="job directory (single), shots.json (ab) or review directory (unblind)")
+    ap.add_argument("marks", type=Path, nargs="?", help="unblind: the exported marks CSV")
+    ap.add_argument("--out", type=Path, help="review directory")
+    ap.add_argument("--side", action="append", default=[], help="ab: version=directory (give two)")
+    ap.add_argument("--only", nargs="+", help="shot names to include")
+    ap.add_argument("--title", default="gigsteady review")
+    ap.add_argument("--repeats", type=int, default=3, help="clips shown twice, unannounced")
+    ap.add_argument("--seed", type=int)
+    ap.add_argument("--controls", type=int, default=0, help="single: clips whose right side is the original, unannounced")
+    ap.add_argument("--note", default="", help="extra HTML shown under the instructions")
+    ap.add_argument("--crop", help="x,y of the full-resolution crop (default: frame centre)")
+    ap.add_argument("--jobs", type=int, default=3)
+    a = ap.parse_args(argv)
+    if a.kind == "unblind":
+        if not a.marks:
+            ap.error("unblind needs the exported marks CSV")
+        print(unblind(a.source, a.marks))
+        return 0
+    if not a.out:
+        ap.error(f"{a.kind} needs --out")
+    if a.kind == "single":
+        items = single_items(a.source, a.only)
+    else:
+        if len(a.side) != 2 or not all("=" in s for s in a.side):
+            ap.error("ab needs two --side version=directory")
+        shots = [s for s in json.loads(a.source.read_text()) if not a.only or s["name"] in a.only]
+        items = ab_items(shots, {v: Path(d) for v, d in (s.split("=", 1) for s in a.side)})
+    seed = a.seed if a.seed is not None else random.randrange(1 << 30)
+    crop = tuple(int(v) for v in a.crop.split(",")) if a.crop else None
+    print(build(a.kind, items, a.out, a.title, random.Random(seed), seed, a.repeats, crop, a.jobs, a.controls, a.note))
+    return 0

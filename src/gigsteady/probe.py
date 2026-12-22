@@ -20,11 +20,6 @@ class Clip:
     color_space: str | None = None  # YUV matrix tag (bt709 ...); None when untagged
     color_range: str | None = None  # "pc" (full) or "tv" (video); None when untagged
 
-    @property
-    def scale(self) -> float:
-        """Pixel thresholds in the prototype were set at 3840 wide; multiply by this for other widths."""
-        return self.width / 3840
-
 
 @lru_cache(maxsize=64)
 def probe(path: str) -> Clip:
@@ -46,14 +41,8 @@ def probe(path: str) -> Clip:
                 cs, cr)
 
 
-def tc_to_frames(tc: str, fps: Fraction) -> int:
-    """Non-drop timecode -> frame count at the clip's nominal rate."""
-    h, m, s, f = (int(x) for x in tc.replace(";", ":").split(":"))
-    base = round(float(fps))
-    return ((h * 60 + m) * 60 + s) * base + f
-
-
-def frames_to_tc(n: int, fps: Fraction) -> str:
-    base = round(float(fps))
-    s, f = divmod(n, base)
-    return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}:{f:02d}"
+def count_frames(path: str) -> int:
+    """Frames in the file, counted packet by packet: exact where the container's own count may not be."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
+                          "stream=nb_read_packets", "-of", "csv=p=0", path], capture_output=True, text=True, check=True)
+    return int(out.stdout.split()[0])

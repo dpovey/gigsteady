@@ -1,4 +1,4 @@
-"""gigsteady eval shake --job (residual shake), the curvature-free jitter, and track mode on the frame edges."""
+"""gigsteady check shake (residual shake), the curvature-free jitter, and track mode on the frame edges."""
 import json
 
 import cv2

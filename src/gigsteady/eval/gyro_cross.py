@@ -17,12 +17,13 @@ Per shot, over the placed frames [in, out) of the job's analysis (outputs/<name>
 A shot fails when the background shakes more than as shot (bg_shake_output > bg_shake_source + 0.5, checked when
 bg_shake_source >= 3, the stabilise line), or held_blur_frac > 0.10. Disagreement alone doesn't fail: a fused or
 gyro-only path can follow the camera well while the picture follows a performer.
-Found on When You Were Young (2026-12-06, docs/KNOWN-ISSUES.md): v0.1.3 shipped A_rec107240 at 10.2 -> 16.6 px.
+This catches a close-up held on its performer: one shot's background went from 10.2 px as shot to 16.6 px
+(docs/troubleshooting.md).
 
 The truth is the batch's calibration for the camera file (<job>/gyro_cal/) when there is one, else pooled over
 the shots checked. held_blur_src_frames are source frame numbers.
 
-usage: gigsteady eval gyro-cross <job> [--out <dir>] [--only NAME ...]
+usage: gigsteady check gyro <job> [--out <dir>] [--only NAME ...]
        writes <dir>/gyro_cross.csv (default <job>/report); exit 1 when a shot fails, 2 when nothing was checked.
 """
 from __future__ import annotations
@@ -59,9 +60,7 @@ def shot_data(job: Path, s: dict) -> dict | None:
     sp, good, corr = picture_steps(g)
     del g
     fr = cache.load(rep["src"], start / float(clip.fps) * 1000, (start + n) / float(clip.fps) * 1000)["frames"]
-    # the path CSV's "_4k" columns are in source px (analysis px x width/960); bring them to 4K px like the paths
     p = np.array([[float(r["dx_4k"]), float(r["dy_4k"])] for r in csv.DictReader(rep_path.with_suffix(".csv").open())])
-    p *= 3840 / clip.width
     return {"name": s["name"], "rep": rep, "fps": clip.fps, "sp": sp, "good": good, "corr": corr, "px": px, "p": p,
             "fit": calib.shot_fit(rep["src"], start, n, clip.fps, sp, good, corr),
             "exp": float(np.nanmedian(fr[:, 1])) * float(clip.fps) / 1000 if len(fr) else float("nan")}
@@ -70,7 +69,7 @@ def shot_data(job: Path, s: dict) -> dict | None:
 def check(d: dict, cal: "calib.Cal") -> dict:
     rep, px = d["rep"], d["px"]
     t, gy, dI, frame_t = window(rep["src"], rep["start"], rep["frames"], d["fps"])
-    Y, ok = d["sp"][1:, :3], np.where(d["good"], d["corr"], 0.0)[1:] >= 0.6
+    Y, ok = d["sp"][1:, :3], np.where(d["good"], d["corr"], 0.0)[1:] >= MIN_CORR
     _, G, r2 = calib.fixed_offset(t, gy, frame_t, dI, cal.M, Y, ok, centre=cal.offset,
                                     s=calib.focal_ratio(rep["src"], rep["start"], rep["frames"], d["fps"], cal.f_ref))
     true = np.vstack([[0, 0], np.cumsum(G[:, :2], 0)]) * px
@@ -100,7 +99,7 @@ def check(d: dict, cal: "calib.Cal") -> dict:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="gigsteady eval gyro-cross")
+    ap = argparse.ArgumentParser(prog="gigsteady check gyro")
     ap.add_argument("job", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--only", nargs="+")

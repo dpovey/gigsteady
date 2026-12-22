@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from conftest import read_code
-from gigsteady import io
-from gigsteady.probe import frames_to_tc, probe, tc_to_frames
+from gigsteady import io, timecode
+from gigsteady.probe import probe
 
 
 @pytest.mark.parametrize("name", ["h264_25", "h264_2997", "hevc_25"])
@@ -43,9 +43,24 @@ def test_prores_roundtrip(coded_clips, tmp_path):
     assert [read_code(f) for f in io.decode_gray(out, 0, 6, width=640)] == list(range(10, 16))
 
 
-def test_timecode_maths():
-    assert tc_to_frames("01:00:00:10", Fraction(25)) == 90010
-    assert frames_to_tc(90010, Fraction(25)) == "01:00:00:10"
+NTSC, NTSC60 = Fraction(30000, 1001), Fraction(60000, 1001)
+
+
+@pytest.mark.parametrize("tc, fps, n", [
+    ("01:00:00:10", Fraction(25), 90010), ("00:01:00:00", NTSC, 1800),       # non-drop counts every number
+    ("00:00:59;29", NTSC, 1799), ("00:01:00;02", NTSC, 1800), ("00:10:00;00", NTSC, 17982),
+    ("01:00:00;00", NTSC, 107892), ("00:00:59;59", NTSC60, 3599), ("00:01:00;04", NTSC60, 3600),
+    ("01:00:00;00", NTSC60, 215784)])
+def test_timecode_both_ways(tc, fps, n):
+    assert timecode.to_frames(tc, fps) == n
+    assert timecode.from_frames(n, fps, timecode.is_drop(tc)) == tc
+
+
+@pytest.mark.parametrize("fps", [NTSC, NTSC60])
+def test_drop_frame_survives_every_frame_of_eleven_minutes(fps):
+    tcs = [timecode.from_frames(n, fps, True) for n in range(round(660 * fps))]
+    assert len(set(tcs)) == len(tcs)
+    assert all(timecode.to_frames(tc, fps) == n for n, tc in enumerate(tcs))
 
 
 def test_hardware_prores_falls_back_to_software_when_ffmpeg_cannot_open_it(monkeypatch, capsys):

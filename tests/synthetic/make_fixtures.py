@@ -3,10 +3,10 @@
   python tests/synthetic/make_fixtures.py
 
 boundaries.json   pair rows (scale, inliers) around the overlay boundaries of one made-up render, one case per rule
-                  of `gigsteady eval boundaries`; the expected results are in tests/unit/test_boundaries.py.
+                  of `gigsteady resolve boundaries`; the expected results are in tests/unit/test_boundaries.py.
 shots.json        a shot list in the recorded format (name, src, start, n, rec_start).
 motion/*.csv      a correction path per shot in the prototype's format (4K pixels), for the lock parity test.
-shake_labels.json a label file in the recorded format of `gigsteady eval shake --record`: one made-up song, its
+shake_labels.json a label file in the recorded format of `gigsteady dev shake --record`: one made-up song, its
                   cuts' numbers and stabilise / leave calls; the expected results are in tests/unit/test_shake.py.
 """
 import csv

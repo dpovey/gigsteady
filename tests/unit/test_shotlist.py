@@ -35,7 +35,7 @@ def _rip_dir(tmp_path, name="MC - Desk Render 7.mov"):
 
 
 def _build(tmp_path, cut, frames=14, tc="00:53:02:08", **kw):
-    return shotlist.build(cut, _project(tmp_path), ANGLES, frame_count=lambda p: frames, timecode=lambda p: tc, **kw)
+    return shotlist.build(cut, _project(tmp_path), ANGLES, frame_count=lambda p: frames, start_tc=lambda p: tc, **kw)
 
 
 def test_multicam_rip_and_changed_items(tmp_path):
@@ -102,7 +102,7 @@ def test_one_file_must_cover_the_item(tmp_path):
 
 def test_other_angles_are_items_not_shots_and_dz_is_marked(tmp_path):
     cut = _cut(_row(79500, 79530, "Desk", 20, dynamic_zoom=True), _row(79530, 79550, "Pit", 40))
-    res = shotlist.build(cut, _project(tmp_path), ("Desk",), frame_count=None, timecode=None)
+    res = shotlist.build(cut, _project(tmp_path), ("Desk",), frame_count=None, start_tc=None)
     assert [s["name"] for s in res.shots] == ["Desk_rec79500"] and res.shots[0]["dynamic_zoom"]
     assert len(res.items) == 2
 
@@ -111,7 +111,7 @@ def test_cli_writes_the_files_and_never_overwrites(tmp_path, monkeypatch):
     (tmp_path / "x.fcpxml").write_text(XML)
     (tmp_path / "cut.json").write_text(json.dumps(_cut(_row(79500, 79530, "Desk", 20), _row(79530, 79550, "Pit", 40))))
     from gigsteady.cli import main
-    args = ["shots", str(tmp_path / "cut.json"), str(tmp_path / "x.fcpxml"), str(tmp_path / "shots.json"),
+    args = ["resolve", "shots", str(tmp_path / "cut.json"), str(tmp_path / "x.fcpxml"), str(tmp_path / "shots.json"),
             "--angles", "Desk", "Pit"]
     assert main(args) == 0
     assert len(json.loads((tmp_path / "shots.json").read_text())) == 2
@@ -125,14 +125,8 @@ def test_cli_writes_the_files_and_never_overwrites(tmp_path, monkeypatch):
 
 def test_an_unselected_angle_that_cannot_be_mapped_does_not_stop_the_run(tmp_path):
     cut = _cut(_row(79500, 79530, "Desk", 20), _row(79530, 79550, "Pit", 190))   # Pit runs past its file
-    res = shotlist.build(cut, _project(tmp_path), ("Desk",), frame_count=None, timecode=None)
+    res = shotlist.build(cut, _project(tmp_path), ("Desk",), frame_count=None, start_tc=None)
     assert res.problems == [] and len(res.report["unmapped_other_angles"]) == 1 and len(res.items) == 2
-
-
-def test_drop_frame_timecode_is_refused():
-    import pytest
-    with pytest.raises(ValueError, match="drop-frame"):
-        shotlist.tc_frames("01:00:00;02", 30)
 
 
 def test_a_clipped_item_is_a_shot_of_the_whole_item(tmp_path):

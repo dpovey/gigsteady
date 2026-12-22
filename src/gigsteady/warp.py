@@ -18,7 +18,7 @@ def full_matrices(p: np.ndarray, k: float) -> np.ndarray:
 
 def needed_zoom(p: np.ndarray, k: float, fw: int, fh: int) -> float:
     """Smallest centred zoom (on a 0.005 grid, plus one step of margin) whose crop stays inside every frame warped
-    by p. Same answer as the prototype's per-frame search, vectorised."""
+    by p."""
     zs = np.arange(1.0, ZOOM_MAX, ZOOM_STEP)
     corners = np.array([[0, 0], [fw, 0], [0, fh], [fw, fh]], float)
     c = (corners[None] - [fw / 2, fh / 2]) / zs[:, None, None] + [fw / 2, fh / 2]   # (z, 4, 2) output corners

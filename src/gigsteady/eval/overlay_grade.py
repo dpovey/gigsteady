@@ -27,7 +27,7 @@ Only CDL-only grades are predicted: an overlay whose place record shows a LUT or
 place state's read-back (``cdl``). An overlay with neither, or an identity CDL, is checked as ungraded (vs_ungraded
 only). The render must be look off (the CDL prediction has no look) and start at record frame ``--record-in``.
 
-usage: gigsteady eval overlays <job> --grade-render <render> --record-in N --state <place state> [--apply-list <list>]
+usage: gigsteady resolve overlays <job> --grade-render <render> --record-in N --state <place state> [--apply-list <list>]
                                [--only NAME ...] [--frames 3] [--out <dir>]
        writes overlay_grade.json (default <job>/report); exit 1 when an overlay fails, 2 when nothing was checked.
 Check the weakest locks first, e.g. --only A_rec23875 A_rec24528.
@@ -192,7 +192,7 @@ def rows_to_check(job: Path, state: Path, only: list[str] | None) -> tuple[list[
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="gigsteady eval overlays --grade-render", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="gigsteady resolve overlays --grade-render", description=__doc__.split("\n\n")[0])
     ap.add_argument("job", type=Path)
     ap.add_argument("--grade-render", required=True, help="timeline render with the overlay track on, look off")
     ap.add_argument("--record-in", type=int, required=True, help="record frame of the render's frame 0")

@@ -12,7 +12,7 @@ locks is nearer 1.02 (``--stab-zoom 1.02``). A Dynamic Zoom cut is left to the e
 is a cut whose zoom, rotation, pan or tilt wasn't read: both are listed as such.
 
 usage: /usr/bin/python3 scripts/resolve_item_props.py <shots.json> > <props.json>     (reads the current timeline)
-       gigsteady eval cover <shots.json> <props.json> [--stab-zoom 1.10] [--ask 5] [--timeline 3840x2160]
+       gigsteady resolve cover <shots.json> <props.json> [--stab-zoom 1.10] [--ask 5] [--timeline 3840x2160]
        prints a Markdown table for the handover and writes <shots stem>.cover.json; exit 1 when a cut wasn't worked out
        because its properties weren't read.
 """
@@ -88,7 +88,7 @@ def table(rows: list[dict], plain: int, stab_zoom: float, ask: float) -> str:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="gigsteady eval cover", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="gigsteady resolve cover", description=__doc__.split("\n\n")[0])
     ap.add_argument("shots", type=Path)
     ap.add_argument("props", type=Path, help="scripts/resolve_item_props.py output for these shots")
     ap.add_argument("--stab-zoom", type=float, default=STAB_ZOOM)

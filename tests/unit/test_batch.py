@@ -47,9 +47,9 @@ def test_gyro_cal_from_reuses_an_earlier_jobs_calibration(tmp_path, monkeypatch)
     monkeypatch.setattr(batch.subprocess, "run", lambda cmd, **kw: cmds.append(cmd) or Done())
     batch.run_batch(shots, tmp_path / "v2", Options(), jobs=1, gyro_cal_from=earlier)
     assert calibrated == ["y"]                                   # only the file without a calibration
-    x = next(c for c in cmds if "/m/a.mp4" in c)
+    x = next(t for t in (json.loads(c[-1]) for c in cmds) if t["src"] == "/m/a.mp4")
     kept = tmp_path / "v2" / "gyro_cal" / "a_1234.json"          # copied, so v2 can be the source for v3
-    assert x[x.index("--gyro-cal") + 1] == str(kept)
+    assert x["options"]["gyro_cal"] == str(kept)
     assert batch.job_cals(tmp_path / "v2") == {os.path.realpath("/m/a.mp4"): str(kept)}
     (earlier / "gyro_cal" / "a_9999.json").write_text(json.dumps({"/m/a.mp4": {"M": [[2]], "offset": 0}}))
     with pytest.raises(SystemExit, match="two calibrations"):
@@ -72,10 +72,19 @@ def test_gyro_cal_from_with_an_option_that_ignores_it_is_refused(tmp_path, opt):
 def test_the_jobs_shots_keep_what_the_list_said(tmp_path):
     from gigsteady.batch import load_shots, with_source_rows
     f = tmp_path / "shots.json"
-    f.write_text('[{"name": "x", "src": "/m/a.mp4", "in": 0, "out": 10, "zoom_x": 1.5, "record_start": 7}, '
-                 '{"name": "y", "src": "/m/a.mp4", "start": 5, "n": 10}]')
-    x, y = with_source_rows(load_shots(f), f)
-    assert x["zoom_x"] == 1.5 and x["record_start"] == 7 and (y["in"], y["out"], y["handles"]) == (5, 15, 0)
+    f.write_text('[{"name": "x", "src": "/m/a.mp4", "in": 0, "out": 10, "zoom_x": 1.5, "record_start": 7}]')
+    x, = with_source_rows(load_shots(f), f)
+    assert x["zoom_x"] == 1.5 and x["record_start"] == 7 and (x["in"], x["out"], x["handles"]) == (0, 10, None)
+
+
+@pytest.mark.parametrize("rows, says", [
+    ('[{"name": "y", "src": "/m/a.mp4", "in": 5}]', "has no out"),
+    ('[{"name": "y", "src": "a", "in": 0, "out": 1}, {"name": "y", "src": "a", "in": 1, "out": 2}]', "two shots named y")])
+def test_a_shot_list_that_cannot_run_says_why(tmp_path, rows, says):
+    from gigsteady.batch import load_shots
+    (tmp_path / "s.json").write_text(rows)
+    with pytest.raises(SystemExit, match=says):
+        load_shots(tmp_path / "s.json")
 
 
 def test_a_resume_with_more_shots_updates_the_jobs_list(tmp_path, monkeypatch):
@@ -92,36 +101,3 @@ def test_a_resume_with_more_shots_updates_the_jobs_list(tmp_path, monkeypatch):
         batch.run_batch(f, tmp_path / "job", Options(), jobs=1)
     got = {s["name"]: s.get("zoom_x") for s in json.loads((tmp_path / "job" / "shots.json").read_text())}
     assert got == {"a": 1.5, "b": None, "c": None}
-
-
-def test_fits_and_shots_made_without_the_focal_length_are_redone_once_it_can_be_read(tmp_path, monkeypatch, capsys):
-    from types import SimpleNamespace
-    import numpy as np
-    from gigsteady import batch, io, probe, track
-    from gigsteady.gyro import calib, fuse
-    rng, known, fitted = np.random.default_rng(0), {}, []
-    monkeypatch.setattr(probe, "probe", lambda s: SimpleNamespace(has_rtmd=True, frames=1000, fps=25))
-    monkeypatch.setattr(io, "decode_gray", lambda *a: None)
-    monkeypatch.setattr(track, "picture_steps", lambda g: (None, None, None))
-    monkeypatch.setattr(fuse, "focal_mm", lambda src, start, n, fps: known.get(start))
-
-    def shot_fit(src, start, n, *a):
-        fitted.append(start)
-        A = rng.normal(0, 1, (60, 3))
-        f = known.get(start)
-        return {"r2": 0.9, "offset": 0.0, "steps": 60, "ibis": False, "A": A.tolist(), "Y": (A * [9, 9, 1]).tolist(),
-                "focal": None if f is None else [f] * 60}
-    monkeypatch.setattr(calib, "shot_fit", shot_fit)
-    shots = [{"name": k, "src": "/m/a.mp4", "in": i, "out": i + 50, "handles": 0} for k, i in (("a", 100), ("b", 200))]
-
-    def f_ref():
-        path = batch.calibrate_job(shots, tmp_path, Options(), jobs=1)["/m/a.mp4"]
-        return json.loads(open(path).read())["/m/a.mp4"]["f_ref"]
-    assert f_ref() is None and f_ref() is None and fitted == [100, 200]        # no focal length: the cache is used
-    known[100] = 50.0
-    assert f_ref() is None and fitted == [100, 200, 100] and "no focal length for ['b']" in capsys.readouterr().out
-    known[200] = 50.0
-    assert f_ref() == 50.0 and f_ref() == 50.0 and fitted == [100, 200, 100, 200]
-    rep = {"src": "/m/a.mp4", "start": 100, "frames": 50, "fps": "25/1", "focal_ratio": "unknown"}
-    assert batch._focal_came(rep) and not batch._focal_came({**rep, "start": 300})
-    assert not batch._focal_came({**rep, "focal_ratio": [1.0, 1.0]})

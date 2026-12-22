@@ -244,37 +244,23 @@ def test_load_reads_f_ref_and_accepts_files_without_it(tmp_path):
 
 
 FAKE_GS_GYRO = """#!/bin/sh
-[ $# = 0 ] && {{ echo "writes .imu .ibis .frames {focal_ext}" >&2; exit 2; }}
-for e in imu:7 ibis:6 frames:4 {focal}; do
+for e in imu:7 ibis:6 frames:4 focal:2; do
   python3 -c "import struct,sys;sys.stdout.buffer.write(struct.pack('<d',40.0)+struct.pack('<d',35.0)*(${{e#*:}}-1))" > "$2.${{e%:*}}"
 done
 echo x >> {log}
 """
 
 
-def _fake_reader(tmp_path, monkeypatch, focal):
-    from gigsteady.gyro import cache
-    exe, log = tmp_path / f"gs{int(focal)}", tmp_path / f"log{int(focal)}"
-    exe.write_text(FAKE_GS_GYRO.format(focal="focal:2" if focal else "", focal_ext=".focal" if focal else "", log=log))
+def test_the_reader_runs_once_per_chunk_and_what_it_wrote_is_kept(tmp_path, monkeypatch):
+    from gigsteady.gyro import cache, fuse
+    src, exe, log = tmp_path / "clip.mp4", tmp_path / "gs", tmp_path / "log"
+    src.write_bytes(b"")
+    exe.write_text(FAKE_GS_GYRO.format(log=log))
     exe.chmod(0o755)
     monkeypatch.setenv("GIGSTEADY_GS_GYRO", str(exe))
     monkeypatch.setenv("GIGSTEADY_CACHE", str(tmp_path / "cache"))
-    monkeypatch.setattr(cache, "_focal_ok", {})
-    return lambda: len(log.read_text().split()) if log.exists() else 0
-
-
-def test_cache_without_focal_length_is_filled_in_once_the_reader_gives_it(tmp_path, monkeypatch):
-    from gigsteady.gyro import cache, fuse
-    src = tmp_path / "clip.mp4"
-    src.write_bytes(b"")
-    runs = _fake_reader(tmp_path, monkeypatch, focal=False)
-    for _ in range(3):
-        d = cache.load(str(src), 0, 1000)
-    assert len(d["imu"]) == 1 and len(d["focal"]) == 0 and runs() == 1           # an old reader is not asked again
-    assert fuse.focal_mm(str(src), 0, 5, 25) is None
-    monkeypatch.setenv("GIGSTEADY_GS_GYRO", str(tmp_path / "missing"))           # nor needed for what is cached
+    assert np.allclose(fuse.focal_mm(str(src), 0, 5, 25), 35.0)
     assert len(cache.load(str(src), 0, 1000)["imu"]) == 1
-    runs = _fake_reader(tmp_path, monkeypatch, focal=True)
-    assert np.allclose(fuse.focal_mm(str(src), 0, 5, 25), 35.0) and runs() == 1
-    cache.load(str(src), 0, 1000)
-    assert runs() == 1 and not [f for f in (tmp_path / "cache").rglob("*") if ".tmp" in f.name]
+    monkeypatch.setenv("GIGSTEADY_GS_GYRO", str(tmp_path / "missing"))           # not needed for what is cached
+    assert len(cache.load(str(src), 0, 1000)["imu"]) == 1 and log.read_text() == "x\n"
+    assert not [f for f in (tmp_path / "cache").rglob("*") if ".tmp" in f.name]

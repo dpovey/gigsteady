@@ -13,7 +13,7 @@ import pytest
 
 from fixture_io import load_boundaries
 from gigsteady.eval import boundaries as bd
-from gigsteady.records import records_path
+from records import records_path
 
 SYNTH = Path(__file__).resolve().parents[1] / "synthetic" / "boundaries.json"
 FIX = records_path("tests/fixtures/boundaries")

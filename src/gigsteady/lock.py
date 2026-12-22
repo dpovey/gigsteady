@@ -10,8 +10,11 @@ stabilisation into registration against a fixed reference, which is what makes i
      assumption (each level's median position = the main level's), never by matching their pictures: a bright
      reference matched to a dark one was biased by 3.6 px and the picture hopped on every flip.
      Limit: the true median positions of the states differ by sampling noise, about 1.25 x shake rms / sqrt(frames
-     in the smaller state). For Static Desk (wobble 0.4-1.2 px at 4K) that is ~0.1-0.2 px.
+     in the smaller state). For a camera wobbling 0.4-1.2 px at 4K that is ~0.1-0.2 px.
   5. Frames that don't register take a transform interpolated from their neighbours.
+
+Memory: the reference and mask come from at most REF_FRAMES frames per lighting state, evenly spread, and frames are
+prepped a chunk at a time while registering. So a whole song costs little more than its analysis-size luma.
 """
 from dataclasses import dataclass
 
@@ -19,7 +22,10 @@ import cv2
 import numpy as np
 
 from .prep import light_states, prep, static_mask
-from .register import fill_gaps, register, to_matrix
+from .register import fill_gaps, in_chunks, register, to_matrix
+
+
+REF_FRAMES = 600     # 24 s at 25 fps; a shot up to this long uses every frame
 
 
 @dataclass
@@ -34,7 +40,6 @@ class LockResult:
 def analyse_lock(g: np.ndarray) -> LockResult:
     """g: (n, h, w) uint8 luma at analysis size."""
     n, h, w = g.shape
-    P = np.stack([prep(f) for f in g])
     lab = light_states(g)
     main = np.bincount(lab).argmax()
     p = np.zeros((n, 4))
@@ -44,16 +49,25 @@ def analyse_lock(g: np.ndarray) -> LockResult:
     for pass_ in range(2):
         refs = {}
         for k in np.unique(lab):
-            sel = P[lab == k]
-            if pass_ == 1:
-                sel = np.stack([cv2.warpAffine(f, to_matrix(*q), (w, h), borderMode=cv2.BORDER_REPLICATE)
-                                for f, q in zip(sel, p[lab == k])])
+            idx = np.flatnonzero(lab == k)
+            if len(idx) > REF_FRAMES:
+                idx = idx[np.linspace(0, len(idx) - 1, REF_FRAMES).round().astype(int)]
+            sel = np.empty((len(idx), h, w), np.float32)
+
+            def fill(chunk):
+                for j in chunk:
+                    f = prep(g[idx[j]])
+                    sel[j] = f if pass_ == 0 else cv2.warpAffine(f, to_matrix(*p[idx[j]]), (w, h),
+                                                                 borderMode=cv2.BORDER_REPLICATE)
+                return ()
+
+            in_chunks(fill, np.arange(len(idx)))
             refs[k] = np.median(sel, axis=0)
             masks[k] = static_mask(sel, refs[k])
         fits = [(None, 0.0)] * n
         for k in refs:
             idx = np.flatnonzero(lab == k)
-            for i, fit in zip(idx, register(P[idx], refs[k], masks[k])):
+            for i, fit in zip(idx, register(g, idx, refs[k], masks[k])):
                 fits[i] = fit
         p, good = fill_gaps(fits)
         for k in refs:

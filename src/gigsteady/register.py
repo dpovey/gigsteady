@@ -3,10 +3,14 @@
 Parameters per frame are (dx, dy, rot rad, scale) in analysis pixels. `to_matrix(*p)` is the 2x3 affine.
 """
 from concurrent.futures import ThreadPoolExecutor
+from typing import Callable
 
 import cv2
 import numpy as np
 
+from .prep import prep
+
+WORKERS = 8
 CRIT = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-5)
 
 
@@ -19,13 +23,22 @@ def ecc(ref: np.ndarray, f: np.ndarray, mask: np.ndarray | None, init: np.ndarra
         return None, 0.0
 
 
-def register(prepped: np.ndarray, ref: np.ndarray, mask: np.ndarray, workers: int = 8, min_cc: float = 0.3):
-    """Per frame: (warp ref -> frame or None, correlation). Contiguous chunks run in parallel threads (OpenCV
-    releases the GIL); within a chunk each frame warm-starts from the previous one, and retries from identity when
-    the warm start fails."""
+def in_chunks(run: Callable, idx: np.ndarray) -> list:
+    """run(chunk) -> list over contiguous chunks of idx in parallel (OpenCV releases the GIL), joined in order."""
+    if len(idx) == 0:
+        return []
+    chunks = np.array_split(idx, min(WORKERS, max(1, len(idx) // 8)))
+    with ThreadPoolExecutor(len(chunks)) as pool:
+        return [r for part in pool.map(run, chunks) for r in part]
+
+
+def register(g: np.ndarray, idx: np.ndarray, ref: np.ndarray, mask: np.ndarray, min_cc: float = 0.3):
+    """Per frame g[idx] (uint8 luma, prepped here one at a time): (warp ref -> frame or None, correlation). Within a
+    chunk each frame warm-starts from the previous one, and retries from identity when the warm start fails."""
     def run(chunk):
         out, init = [], np.eye(2, 3, dtype=np.float32)
-        for f in chunk:
+        for i in chunk:
+            f = prep(g[i])
             W, cc = ecc(ref, f, mask, init)
             if W is None or cc < min_cc:
                 W2, cc2 = ecc(ref, f, mask, np.eye(2, 3, dtype=np.float32))
@@ -37,12 +50,7 @@ def register(prepped: np.ndarray, ref: np.ndarray, mask: np.ndarray, workers: in
                 init = W
         return out
 
-    if len(prepped) == 0:
-        return []
-    chunks = np.array_split(np.arange(len(prepped)), min(workers, max(1, len(prepped) // 8)))
-    with ThreadPoolExecutor(len(chunks)) as pool:
-        parts = list(pool.map(lambda ix: run(prepped[ix]), chunks))
-    return [r for part in parts for r in part]
+    return in_chunks(run, idx)
 
 
 def params(M: np.ndarray) -> tuple[float, float, float, float]:

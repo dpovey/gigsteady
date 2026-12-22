@@ -29,7 +29,7 @@ jitter_rms and sway_rms are still reported beside it, on both sides.
   no gain    neither
   unsure     too few steps register on the basis it would be judged on
 
-usage: gigsteady eval shake --job <job> [--only NAME ...] [--out <csv>]
+usage: gigsteady check shake <job> [--only NAME ...] [--out <csv>]
        writes <csv> (default <job>/report/shake_residual.csv) and a .json beside it; exit 1 when an output is worse.
 """
 from __future__ import annotations
@@ -154,8 +154,8 @@ def measure(rep: dict, shot: dict) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="gigsteady eval shake --job", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--job", type=Path, required=True)
+    ap = argparse.ArgumentParser(prog="gigsteady check shake", description=__doc__.split("\n\n")[0])
+    ap.add_argument("job", type=Path)
     ap.add_argument("--only", nargs="+")
     ap.add_argument("--out", type=Path, help="CSV (default <job>/report/shake_residual.csv); a .json beside it")
     a = ap.parse_args(argv)

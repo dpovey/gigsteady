@@ -23,5 +23,7 @@ jobs:
           unzip -l dist/*.whl | grep -q 'gigsteady/_bin/gs-gyro'
           uv venv -p 3.12 /tmp/w
           VIRTUAL_ENV=/tmp/w uv pip install dist/*.whl
-          cd /tmp && /tmp/w/bin/python -c "from gigsteady.gyro import cache; assert cache.writes_focal(), cache.gs_gyro()"
+          cd /tmp
+          /tmp/w/bin/python -c "from gigsteady.gyro.cache import gs_gyro; print(gs_gyro())" | grep '/_bin/gs-gyro$'
+          test -x "$(/tmp/w/bin/python -c 'from gigsteady.gyro.cache import gs_gyro; print(gs_gyro())')"
           /tmp/w/bin/gigsteady --help > /dev/null

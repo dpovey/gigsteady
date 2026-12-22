@@ -12,7 +12,7 @@ editor's zoom on the cut, because a 1.5x crop shows shake 1.5x larger.
   jitter_hf     the same residual after a local quadratic fit (Gaussian weights, sigma 3 frames) instead of the
                 Gaussian: about the same band (periods of 2-6 frames pass at 0.96-1.0, 8 frames at 0.75 against
                 0.71), but a steady acceleration (an ease in or out of a pan, as the L1 planner makes) leaves nothing,
-                where the sigma-2 Gaussian reads 1 px/frame^2 as 2 px of jitter. The residual check (--job) uses it.
+                where the sigma-2 Gaussian reads 1 px/frame^2 as 2 px of jitter. `gigsteady check shake` uses it.
   sway_rms      sigma-2 minus sigma-12 band: the handheld wobble and bob (about 0.3-2 Hz)
   pan_fw_s_p90  90th-percentile speed of the sigma-12 path, frame widths a second: the deliberate move
   travel_fw     net sigma-12 displacement over the cut, frame widths
@@ -25,17 +25,15 @@ would have been stabilised by a 100 px wobble line. The 3 px line still rests on
 with the editor's calls is recorded in the label file (``--record``), and ``--labels`` reports where the
 rule and the calls disagree. ``--sway N`` tries a wobble line against the labels; it is off by default.
 
-usage: gigsteady eval shake <shots.json> [--out shake.csv] [--labels <calls>] [--jitter 3] [--sway N]
-                            [--from-csv <earlier shake.csv>] [--record <song> [--db <label file>]]
-       gigsteady eval shake --summary [--db <label file>]
-       gigsteady eval shake --job <job> [--only NAME ...] [--out <csv>]   residual shake: see eval/residual.py
+usage: gigsteady dev shake <shots.json> [--out shake.csv] [--labels <calls>] [--jitter 3] [--sway N]
+                            [--from-csv <earlier shake.csv>] [--record <song> --db <label file>]
+       gigsteady dev shake --summary --db <label file>
 
 shots.json: gigsteady's shots list, or any list of {name, src, in, out (exclusive), zoom}, in source frames. The zoom
 is ``zoom`` when given, else the item's ZoomX times the angle's zoom (item_transform, angle_transform).
 <calls>: a shots.selection.json (``selected`` true = stabilise), or {name: "stabilise" | "leave"}.
 --from-csv takes the metrics from an earlier run instead of measuring (the same columns).
-The label file defaults to eval/shake_labels.json in the records checkout (gigsteady.records), which the author's
-checkout links at the same path in this repository.
+--db is the label file; --record and --summary need it.
 """
 from __future__ import annotations
 
@@ -48,7 +46,6 @@ from pathlib import Path
 
 import numpy as np
 
-from ..records import records_path
 
 HANDLES = 25
 JITTER_MIN = 3.0           # px rms at 4K
@@ -58,12 +55,6 @@ CALLS = ("stabilise", "leave")
 COLUMNS = ("name", "in", "out", "frames", "zoom", "jitter_rms", "jitter_p95", "jitter_hf", "sway_rms", "pan_fw_s_p90",
            "travel_fw", "l1_corr_max", "matched", "gyro", "r2")
 HF_SIGMA = 3.0             # frames: Gaussian weights of the local quadratic fit behind jitter_hf
-LABELS = "eval/shake_labels.json"     # a record: the editor's calls on real shows (gigsteady.records)
-
-
-def default_db() -> Path:
-    """The label file: in this repository before the records cutover, in the records checkout after it."""
-    return records_path(LABELS)
 
 
 def xy_rot(path: np.ndarray, k: float) -> np.ndarray:
@@ -76,7 +67,7 @@ def rms(a: np.ndarray) -> float:
 
 
 def shot_zoom(shot: dict) -> float:
-    """The editor's zoom on the cut: ``zoom``, else the item's (item_transform "zoom" as gigsteady shots and the FCPXML
+    """The editor's zoom on the cut: ``zoom``, else the item's (item_transform "zoom" as `gigsteady resolve shots` and the FCPXML
     reader write it, ``zoom_x``, or a Resolve-style ZoomX) times the angle's (angle_transform "zoom").
     A shot merged across a through-edit keeps its items' transforms in ``parts``: the first part's is taken."""
     if shot.get("zoom") is not None:
@@ -243,10 +234,7 @@ def _report(cmp: dict) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if any(x == "--job" or x.startswith("--job=") for x in argv):
-        from . import residual
-        return residual.main(argv)
-    ap = argparse.ArgumentParser(prog="gigsteady eval shake", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="gigsteady dev shake", description=__doc__.split("\n\n")[0])
     ap.add_argument("shots", type=Path, nargs="?")
     ap.add_argument("--out", type=Path, help="CSV of the measurements (a .json beside it holds the rows and calls)")
     ap.add_argument("--labels", type=Path, help="the editor's calls: shots.selection.json or {name: call}")
@@ -254,10 +242,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--sway", type=float, default=SWAY_MIN, help="try a wobble line (off by default)")
     ap.add_argument("--from-csv", type=Path, help="take the metrics from an earlier shake CSV instead of measuring")
     ap.add_argument("--record", metavar="SONG", help="write this song's rows and calls into the label file")
-    ap.add_argument("--db", type=Path, help="the label file (default: eval/shake_labels.json, see gigsteady.records)")
+    ap.add_argument("--db", type=Path, help="the label file, for --record and --summary")
     ap.add_argument("--summary", action="store_true", help="the rule against every song in the label file")
     a = ap.parse_args(argv)
-    a.db = a.db or default_db()
+    if (a.summary or a.record) and not a.db:
+        ap.error("--record and --summary need --db, the label file")
     if a.summary:
         s = summary(load_db(a.db), a.jitter, a.sway)
         print(", ".join(f"{x['song']} ({x['labelled']} labelled)" for x in s["songs"]))

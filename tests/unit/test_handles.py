@@ -1,4 +1,4 @@
-"""gigsteady eval handles: a changed cut against a job's outputs, and the re-render list."""
+"""gigsteady resolve handles: a changed cut against a job's outputs, and the re-render list."""
 import json
 import os
 
@@ -73,22 +73,9 @@ def test_main_writes_the_rerender_list(tmp_path, capsys):
     assert json.loads(dest.read_text()) == []                     # the earlier list doesn't linger
 
 
-def test_track_region_default_keeps_the_resume_key():
-    """Adding the option must not re-render existing jobs: the default leaves the key as before."""
-    import hashlib
-    from dataclasses import asdict
-    from gigsteady import __version__
-    d = asdict(Options())
-    del d["track_region"]
-    old = hashlib.sha1(json.dumps({**d, "version": __version__}, sort_keys=True).encode()).hexdigest()[:12]
-    assert Options().key() == old
-    assert Options(track_region="edges").key() != old
-
-
-def test_option_args_carry_track_region():
-    from gigsteady.cli import option_args
-    args = option_args(Options(track_region="edges"))
-    assert args[args.index("--track-region") + 1] == "edges"
+def test_the_resume_key_covers_what_changes_the_picture():
+    assert Options(track_region="edges").key() != Options().key()
+    assert Options(min_free_gb=1).key() == Options().key()
 
 
 def test_a_moved_job_is_read_from_where_it_is(tmp_path):

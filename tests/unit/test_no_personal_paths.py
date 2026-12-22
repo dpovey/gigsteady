@@ -1,4 +1,4 @@
-"""Shipped source (public repo) names no user home or personal volume."""
+"""Public files name no user home, personal volume or person."""
 import re
 import subprocess
 from pathlib import Path
@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SHIPPED = ("src", "scripts", "eval", "ofx", "rust")
-SUFFIXES = (".py", ".rs", ".cpp", ".h", ".hpp", ".c", ".sh", ".toml", ".swift", ".m", ".mm", ".json")
-PERSONAL = re.compile(r"/Users/|/Volumes/BOTTB|/private/tmp/claude")
+SHIPPED = ("src", "scripts", "eval", "rust", "docs", "tests/unit", "tests/synthetic", "README.md", "CHANGELOG.md", "CONTRIBUTING.md")
+SUFFIXES = (".py", ".rs", ".cpp", ".h", ".hpp", ".c", ".sh", ".toml", ".swift", ".m", ".mm", ".json", ".md")
+PERSONAL = re.compile(r"/Users/|/Volumes/BOTTB|/private/tmp/claude|~/src/|\b\x44ean\b")
 
 
 def _in_git_checkout() -> bool:
@@ -24,7 +24,7 @@ def test_no_personal_paths_in_shipped_source():
     files = subprocess.run(["git", "ls-files", *SHIPPED], cwd=REPO, capture_output=True, text=True,
                            check=True).stdout.split("\n")
     bad = []
-    for f in filter(lambda f: f.endswith(SUFFIXES), files):
+    for f in (f for f in files if f.endswith(SUFFIXES) and f != Path(__file__).relative_to(REPO).as_posix()):
         for n, line in enumerate((REPO / f).read_text(errors="replace").splitlines(), 1):
             if PERSONAL.search(line):
                 bad.append(f"{f}:{n}")

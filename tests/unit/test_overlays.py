@@ -1,4 +1,4 @@
-"""gigsteady eval overlays: proved on known-bad input (a one-sided black edge fails, a full picture passes, a dark
+"""gigsteady resolve overlays: proved on known-bad input (a one-sided black edge fails, a full picture passes, a dark
 grainy border passes) before it is run on real overlays."""
 import json
 import subprocess

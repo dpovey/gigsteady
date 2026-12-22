@@ -27,39 +27,17 @@ the Out, and the placer matches the item by its start.
 from __future__ import annotations
 
 import json
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import timecode
 from .edits import Item, apply_through_edits
+from .probe import count_frames, probe
 from .resolve.fcpxml import Project
 from .resolve.names import angle_of, is_rip, tag
 
-DEFAULT_ANGLES = ("Static Desk", "Photo Pit")
-
-
-def ffprobe_frames(path: str) -> int:
-    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
-                          "stream=nb_read_packets", "-of", "csv=p=0", path], capture_output=True, text=True, check=True)
-    return int(out.stdout.split()[0])
-
-
-def ffprobe_timecode(path: str) -> str | None:
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=timecode:stream_tags=timecode",
-                          "-of", "json", path], capture_output=True, text=True, check=True)
-    d = json.loads(out.stdout)
-    for s in d.get("streams", []) + [d.get("format", {})]:
-        tc = (s.get("tags") or {}).get("timecode")
-        if tc:
-            return tc
-    return None
-
-
-def tc_frames(tc: str, fps: int) -> int:
-    if ";" in tc:
-        raise ValueError(f"drop-frame timecode {tc}: not handled")
-    h, m, s, f = (int(x) for x in tc.split(":"))
-    return ((h * 60 + m) * 60 + s) * fps + f
+def start_timecode(path: str) -> str | None:
+    return probe(path).timecode
 
 
 @dataclass
@@ -128,12 +106,12 @@ def find_rip_file(name: str, dirs: list[Path]) -> Path:
     return hits[0]
 
 
-def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_files: dict | None = None,
-          policy: str = "neither", allow_unchecked: bool = False, frame_count=ffprobe_frames,
-          timecode=ffprobe_timecode) -> Result:
+def build(cut_list: dict, P: Project, angles, rip_dirs=(), rip_files: dict | None = None,
+          policy: str = "neither", allow_unchecked: bool = False, frame_count=count_frames,
+          start_tc=start_timecode) -> Result:
     """The shot list. Problems (offset mismatches, unchecked angles, RiP files that don't fit) are collected, not
     raised, so the report names all of them; the caller refuses to write shots when there are any."""
-    fps = round(float(cut_list.get("fps") or P.fps))     # nominal rate; drop-frame timecodes are refused
+    fps = round(float(cut_list.get("fps") or P.fps))     # nominal rate
     rip_dirs = [Path(d) for d in rip_dirs]
     rip_files = {int(k): v for k, v in (rip_files or {}).items()}
     shots, every, problems, unmapped = [], [], [], []
@@ -166,8 +144,8 @@ def build(cut_list: dict, P: Project, angles=DEFAULT_ANGLES, rip_dirs=(), rip_fi
                 if extra < 0 or extra % 2:
                     raise ValueError(f"RiP file {f.name} has {got} frames for a {n}-frame item: not equal handles")
                 h = extra // 2
-                tc = timecode(str(f))
-                if tc is not None and tc_frames(tc, fps) != a - h:
+                tc = start_tc(str(f))
+                if tc is not None and timecode.to_frames(tc, fps) != a - h:
                     raise ValueError(f"RiP file {f.name} starts at {tc}, the item at {a} less a {h}-frame handle")
                 src, src_in = str(f), h
                 shot = {**base, "src": src, "in": h, "out": h + n, "kind": "rip", "rip_name": name,
@@ -231,12 +209,12 @@ def write(res: Result, out: Path) -> None:
 
 def main(argv: list[str]) -> int:
     import argparse
-    ap = argparse.ArgumentParser(prog="gigsteady shots", description=__doc__,
+    ap = argparse.ArgumentParser(prog="gigsteady resolve shots", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cut_list", type=Path, help="live cut list JSON (items with record_in/out, name, multicam_frame)")
     ap.add_argument("fcpxml", type=Path, help="an FCPXML export of the same timeline (any date): the angle table")
     ap.add_argument("out", type=Path, help="shots.json to write")
-    ap.add_argument("--angles", nargs="+", default=list(DEFAULT_ANGLES))
+    ap.add_argument("--angles", nargs="+", required=True, metavar="NAME", help="the multicam angles to stabilise")
     ap.add_argument("--rip-dir", type=Path, action="append", default=[], help="folder holding Render in Place files")
     ap.add_argument("--rip-files", type=Path, help="JSON {record_in: path} for RiP files named otherwise")
     ap.add_argument("--through-edits", choices=["neither", "render-all"], default="neither")

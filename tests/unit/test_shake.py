@@ -1,4 +1,4 @@
-"""gigsteady eval shake: the metrics on a known path, the rule, the calls, and the label file."""
+"""gigsteady dev shake: the metrics on a known path, the rule, the calls, and the label file."""
 import csv
 import json
 from pathlib import Path
@@ -7,10 +7,11 @@ import numpy as np
 import pytest
 
 from gigsteady.eval import shake as S
+from records import records_path
 
-IMMIGRANT = "Immigrant Song (Brisbane 2026)"
+SONG = "Immigrant Song (Brisbane 2026)"
 SYNTH = Path(__file__).resolve().parents[1] / "synthetic" / "shake_labels.json"
-LABELS = S.default_db()             # the recorded label file (a record: in the records checkout after the cutover)
+LABELS = records_path("eval/shake_labels.json")     # an editor's calls on real shows
 needs_labels = pytest.mark.records(LABELS)
 
 
@@ -42,7 +43,7 @@ def test_sway_and_pan_land_in_their_own_bands_and_zoom_scales():
 def test_rule_call():
     assert S.rule_call({"jitter_rms": 3.0, "sway_rms": 10})[0] == "stabilise"
     assert S.rule_call({"jitter_rms": 2.99, "sway_rms": 99.9})[0] == "leave"
-    # no wobble line (Dean, 2026-12-06): Immigrant Song's 21774 at 109 px sway was left alone
+    # no wobble line : the editor left a cut at 109 px of sway alone
     call, why = S.rule_call({"jitter_rms": 0.96, "sway_rms": 108.98})
     assert call == "leave" and "sway" not in why
     call, why = S.rule_call({"jitter_rms": 1, "sway_rms": 108.98}, sway_min=100.0)     # a line tried by hand
@@ -54,7 +55,7 @@ def test_shot_zoom():
     assert S.shot_zoom({"item_transform": {"ZoomX": 1.5}, "angle_transform": {"zoom": [1.05, 1.05]}}) == \
         pytest.approx(1.575)
     assert S.shot_zoom({}) == 1.0
-    # what `gigsteady shots` and the FCPXML reader write
+    # what `gigsteady resolve shots` and the FCPXML reader write
     assert S.shot_zoom({"zoom_x": 1.5, "item_transform": {"zoom": [1.5, 1.5]}}) == 1.5
     assert S.shot_zoom({"zoom_x": 1.5, "item_transform": {}}) == 1.5
     assert S.shot_zoom({"parts": [{"item_transform": {"zoom": [1.5, 1.5]}}]}) == 1.5
@@ -85,9 +86,9 @@ def test_summary_on_synthetic_labels_the_rule_agrees_with_every_call():
 
 
 @needs_labels
-def test_immigrant_song_labels_are_recorded_beside_the_numbers():
+def test_a_songs_labels_are_recorded_beside_the_numbers():
     db = S.load_db(LABELS)
-    song = next(s for s in db["songs"] if s["song"] == IMMIGRANT)
+    song = next(s for s in db["songs"] if s["song"] == SONG)
     calls = [r["call"] for r in song["rows"]]
     assert len(calls) == 15 and calls.count("stabilise") == 11 and calls.count("leave") == 4
     leave = sorted(r["name"] for r in song["rows"] if r["call"] == "leave")
@@ -97,8 +98,8 @@ def test_immigrant_song_labels_are_recorded_beside_the_numbers():
 
 @needs_labels
 def test_summary_the_rule_agrees_with_every_call():
-    """On Immigrant Song, jitter alone separates the calls (1.97 left, 3.55 stabilised). A 100 px wobble line, tried
-    by hand, disagrees on 21774, which Dean left alone: why the ruling dropped it."""
+    """On this song, jitter alone separates the calls (1.97 left, 3.55 stabilised). A 100 px wobble line, tried
+    by hand, disagrees on 21774, which the editor left alone, so there isn't one."""
     g = S.summary(S.load_db(LABELS))
     assert g["labelled"] >= 15 and g["rule"]["sway_min"] is None
     assert g["disagree"] == [] and g["gap"]["jitter_rms"]["separates"]
@@ -125,7 +126,7 @@ def test_cli_from_csv_with_labels_and_record(tmp_path, capsys):
                         "r2": ""})
     (tmp_path / "sel.json").write_text(json.dumps([{"name": "a", "selected": True}, {"name": "b", "selected": True}]))
     db = tmp_path / "db.json"
-    rc = main(["eval", "shake", str(tmp_path / "shots.json"), "--from-csv", str(tmp_path / "m.csv"), "--labels",
+    rc = main(["dev", "shake", str(tmp_path / "shots.json"), "--from-csv", str(tmp_path / "m.csv"), "--labels",
                str(tmp_path / "sel.json"), "--out", str(tmp_path / "o.csv"), "--record", "Song X", "--db", str(db)])
     assert rc == 0
     out = capsys.readouterr().out
@@ -134,6 +135,6 @@ def test_cli_from_csv_with_labels_and_record(tmp_path, capsys):
     assert saved["songs"][0]["song"] == "Song X" and [r["call"] for r in saved["songs"][0]["rows"]] == ["stabilise"] * 2
     assert saved["songs"][0]["rows"][0]["in"] == 0 and isinstance(saved["songs"][0]["rows"][0]["in"], int)
     assert json.loads((tmp_path / "o.json").read_text())["rows"][1]["rule"] == "leave"
-    assert main(["eval", "shake", "--summary", "--db", str(db)]) == 0
+    assert main(["dev", "shake", "--summary", "--db", str(db)]) == 0
     with pytest.raises(SystemExit):
-        main(["eval", "shake", str(tmp_path / "shots.json"), "--record", "Song X", "--db", str(db)])   # no labels
+        main(["dev", "shake", str(tmp_path / "shots.json"), "--record", "Song X", "--db", str(db)])   # no labels

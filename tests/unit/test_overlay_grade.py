@@ -121,7 +121,7 @@ def test_only_checks_the_named_overlays_in_order(job):
 def test_through_the_cli(job):
     from gigsteady.cli import main
     _render(job / "r.mkv", GRADE, TR)
-    assert main(["eval", "overlays", str(job), "--grade-render", str(job / "r.mkv"), "--record-in", str(REC_IN),
+    assert main(["resolve", "overlays", str(job), "--grade-render", str(job / "r.mkv"), "--record-in", str(REC_IN),
                  "--state", str(job / "state.json"), "--timeline", f"{OW}x{OH}"]) == 0
 
 

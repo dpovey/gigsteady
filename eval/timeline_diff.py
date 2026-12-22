@@ -49,6 +49,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from gigsteady.probe import probe as probe_clip
 from gigsteady.resolve.names import angle_of, tag as angle_tag
 
 W, H = 960, 540
@@ -122,7 +123,7 @@ def colour_note(dc: np.ndarray) -> str:
 def stream(path: str, start: int, n: int) -> Iterator[np.ndarray]:
     """Up to n RGB frames (H x W x 3) from frame `start`, one at a time from one ffmpeg pipe, so memory holds only
     the frames the caller keeps. Raises CalledProcessError if ffmpeg fails."""
-    ss = ["-ss", f"{(start - 0.25) / 25:.6f}"] if start > 0 else []
+    ss = ["-ss", f"{(start - 0.25) / float(probe_clip(path).fps):.6f}"] if start > 0 else []
     cmd = ["ffmpeg", "-nostdin", "-v", "error", *ss, "-i", path, "-frames:v", str(n),
            # to RGB at full size first: resizing in YUV before the conversion biases RGB by ~2 codes
            "-vf", f"format=gbrp16le,scale={W}:{H}:flags=area,format=rgb24", "-f", "rawvideo", "-"]

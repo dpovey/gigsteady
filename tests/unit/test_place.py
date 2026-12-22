@@ -64,8 +64,8 @@ def _fresh():
 
 
 def test_a_cdl_only_original_still_goes_through_copygrades_then_setcdl():
-    """Dean, 2026-12-06: no route skips CopyGrades (Primaries hold more than the CDL), and the CDL is always set:
-    CopyGrades dropped it on 9 of 9 graded overlays on Immigrant Song."""
+    """No route skips CopyGrades (Primaries hold more than the CDL), and the CDL is always set:
+    CopyGrades dropped it on 9 of 9 graded overlays of one job."""
     w = World(copy_cdl=False)
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "", "cdl": dict(GRADED), "tools": ["Primaries"]}], _fresh())
@@ -101,7 +101,7 @@ def test_every_grade_uses_copygrades_then_sets_the_cdl(orig_nodes):
 
 
 def test_cdl_is_set_even_when_copygrades_carried_it():
-    """The same order as bottb's place_main.py: SetCDL on every node with a CDL, whatever CopyGrades did."""
+    """SetCDL on every node with a CDL, whatever CopyGrades did."""
     w = World(copy_cdl=True)
     tl = w.timeline("T")
     o, n = _pair(w, tl, [{"lut": "x", "cdl": dict(GRADED)}, {"lut": "", "cdl": None},
@@ -454,7 +454,7 @@ def test_state_drops_counts_an_earlier_placer_wrote(tmp_path):
 
 
 def _cdl_tool_copy(o):
-    """Resolve as the bottb thread saw it: a CDL CopyGrades dropped is also missing from GetToolsInNode, and comes
+    """A CDL CopyGrades dropped is also missing from GetToolsInNode, and comes
     back when SetCDL sets it."""
     real_copy = o.CopyGrades
 

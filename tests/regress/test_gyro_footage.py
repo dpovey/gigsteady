@@ -7,7 +7,7 @@ import pytest
 
 from gigsteady.gyro import cache
 from gigsteady.pipeline import Options, analyse
-from gigsteady.records import records_path
+from records import records_path
 from fixture_io import read_motion
 from media import bottb, proto
 

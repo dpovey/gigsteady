@@ -93,3 +93,16 @@ def test_lock_path_parity_on_a_synthetic_shot():
     # reads about 19 px (the path's largest frame step) and a sign error about 33 px.
     err = np.abs(centred(r.p[:, :2] * 4) - centred(ref))
     assert err.max() < 2.0, err.max()
+
+
+def test_a_long_lock_off_uses_a_sample_for_its_reference_and_still_registers_every_frame(monkeypatch):
+    from gigsteady import lock
+    g, s = shot(n=90, seed=5)
+    monkeypatch.setattr(lock, "REF_FRAMES", 25)
+    seen = []
+    real = lock.static_mask
+    monkeypatch.setattr(lock, "static_mask", lambda sel, ref: seen.append(len(sel)) or real(sel, ref))
+    r = analyse_lock(g)
+    assert set(seen) == {25} and r.good.all() and len(r.p) == 90
+    err = np.abs(centred(r.p[:, :2]) + centred(s[:, :2]))
+    assert np.percentile(err, 95) < 0.15, err.max()

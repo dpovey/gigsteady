@@ -15,7 +15,7 @@ with ORB features and a RANSAC similarity, then looks at the pair across each ov
 On the six delivered songs it was built against, it flags song 1 at 3:02.0 (record 38900, x1.098)
 and nothing else (the recorded fixtures behind tests/unit/test_boundaries.py).
 
-usage: gigsteady eval boundaries <render> --record-in N --overlays <place_state.json | manifest.json | shots.json>
+usage: gigsteady resolve boundaries <render> --record-in N --overlays <place_state.json | manifest.json | shots.json>
        [--pairs cache.csv] [--fps 25]
        [--json report.json]       exit 1 when a boundary fails, 2 when there are no overlay ranges to check
 """
@@ -140,7 +140,7 @@ def check(pairs: dict[int, tuple[float, int]], record_in: int, overlays: list[di
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="gigsteady eval boundaries", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="gigsteady resolve boundaries", description=__doc__.split("\n\n")[0])
     ap.add_argument("render")
     ap.add_argument("--record-in", type=int, required=True, help="the record frame of the render's first frame")
     ap.add_argument("--overlays", type=Path, required=True,

@@ -1,4 +1,4 @@
-"""Vibration blur: noise-robust edge steepness on static edges, per frame (prototype fuse_check / burst_check).
+"""Vibration blur: noise-robust edge steepness on static edges, per frame.
 
 Masks come from the first clip (the plain render): static edges = strong Laplacian energy in the median and low
 temporal std; flat = weak edges, low std (for noise). Sharpness = 95th percentile of gradient magnitude on static
@@ -10,11 +10,13 @@ import subprocess
 import cv2
 import numpy as np
 
+from ..probe import probe
+
 W, H = 1920, 1080
 
 
 def frames(path: str, n: int = 10 ** 6, start: int = 0) -> np.ndarray:
-    ss = ["-ss", f"{start / 25:.3f}"] if start else []
+    ss = ["-ss", f"{(start - 0.25) / float(probe(path).fps):.6f}"] if start else []
     raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *ss, "-i", path, "-frames:v", str(n),
                           "-vf", f"scale={W}:{H},format=gray16le", "-f", "rawvideo", "-"],
                          capture_output=True, check=True).stdout

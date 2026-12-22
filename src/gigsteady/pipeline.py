@@ -2,7 +2,7 @@
 
 Auto mode: lock when the shot registers to a fixed reference (>= 80% of frames, median correlation >= 0.5) and the
 lock correction stays within 40 px at 4K (scaled with width); a bigger correction means a deliberate pan or tilt
-that locking would fight (SD_rec297353: 124 px tilt; SD_rec298031: 160 px pan). Otherwise track mode.
+that locking would fight. Otherwise track mode.
 
 Output is written to `<out>.partial.mov` and renamed when complete, with `<out>.json` beside it (report and a hash
 of the parameters); a batch resume trusts an output only when both are there and the hash matches.
@@ -13,7 +13,7 @@ import os
 import shutil
 import subprocess
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -21,11 +21,11 @@ import numpy as np
 from . import __version__, io
 from .lock import analyse_lock
 from .probe import probe
+from .progress import Progress
 from .track import analyse_track
 from .warp import needed_zoom, output_matrices, warp_cpu
 
 MOVED_PX_4K = 40.0
-BOOT_DISK_MIN_GB = 25.0
 PRORES_HQ_GB_PER_MIN_4K = 5.5   # 4K25 422 HQ is ~730 Mb/s: per 1,500 frames
 
 
@@ -42,32 +42,30 @@ class Options:
     fuse_denoise: float = 0.0
     fuse_tau: float = 0.06
     fuse_min_gain: float = 0.05
-    fuse_contrast: float = 0.4   # moving gate vs local contrast (0 = off): stops haze ghosts, docs/KNOWN-ISSUES.md
+    fuse_contrast: float = 0.4   # moving gate vs local contrast (0 = off): stops haze ghosts, docs/troubleshooting.md
     gyro: str = "auto"            # auto | off
     gyro_cal: str | None = None   # job gyro calibration (gyro/calib.py); batch sets <job>/gyro_cal/<stem>_<hash>.json
     gpu: bool = True
     encoder: str = "prores_videotoolbox"
+    min_free_gb: float = 25.0     # refuse a write that would leave the output's disk with less
 
     def key(self) -> str:
         """Resume key: the options plus the code version (an output from older code is never "done"). The gyro
         calibration counts by its content, not its path, so the same job reached by another path still resumes."""
         d = asdict(self)
-        if d["track_region"] == "whole":   # the default leaves the key as it was, so existing jobs still resume
-            del d["track_region"]
+        del d["min_free_gb"]     # says where a render may go, not what it is
         if d["gyro_cal"] and Path(d["gyro_cal"]).exists():
             d["gyro_cal"] = hashlib.sha1(Path(d["gyro_cal"]).read_bytes()).hexdigest()
         return hashlib.sha1(json.dumps({**d, "version": __version__}, sort_keys=True).encode()).hexdigest()[:12]
 
 
-def check_disk(out: Path, n_frames: int, clip) -> None:
-    """Refuse a write that doesn't fit, or that would leave the boot disk under BOOT_DISK_MIN_GB free."""
+def check_disk(out: Path, n_frames: int, clip, min_free_gb: float) -> None:
+    """Refuse a write that would leave the disk it goes to with less than min_free_gb."""
     est = n_frames / (25 * 60) * PRORES_HQ_GB_PER_MIN_4K * (clip.width * clip.height) / (3840 * 2160)  # per frame
     free = shutil.disk_usage(out.parent).free / 1e9
-    boot = os.stat(out.parent).st_dev in {os.stat(p).st_dev for p in ("/", "/System/Volumes/Data") if os.path.exists(p)}
-    floor = BOOT_DISK_MIN_GB if boot else 0.0
-    if free - est < floor:
-        where = "the boot disk" if boot else str(out.parent)
-        raise RuntimeError(f"writing ~{est:.1f} GB to {where} would leave {free - est:.0f} GB (< {floor:.0f} GB)")
+    if free - est < min_free_gb:
+        raise SystemExit(f"{out.name} needs about {est:.1f} GB and {out.parent} has {free:.0f} GB free, which would leave "
+                         f"less than {min_free_gb:g} GB. Write to another disk, or lower --min-free-gb.")
 
 
 def analyse(src: str, start: int, n: int, opt: Options) -> dict:
@@ -88,8 +86,8 @@ def analyse(src: str, start: int, n: int, opt: Options) -> dict:
 
 
 def analyse_gray(g: np.ndarray, width: int, height: int, opt: Options, fuse_steps=None) -> dict:
-    """analyse() on frames already decoded to analysis-size luma (n, h, w) uint8, for a full frame of width x height
-    (the OFX plugin passes the frames Resolve gives it). fuse_steps: None, or a callable giving the gyro steps."""
+    """analyse() on frames already decoded to analysis-size luma (n, h, w) uint8, for a full frame of width x height.
+    fuse_steps: None, or a callable giving the gyro steps."""
     k = width / g.shape[2]
     scale = width / 3840
     rep: dict = {}
@@ -125,7 +123,7 @@ BLUR_PX_4K = 8.0   # smear (4K px) that reads as soft at full screen
 def held_blur(src: str, start: int, n: int, fps, a: dict, px_4k: float) -> dict:
     """Blur without motion: frames whose picture content is smeared by at least BLUR_PX_4K during the exposure
     (exposure fraction x its source step) but moves less than half that in the output. Reported, not corrected:
-    it is the "ghosting" of a held close-up (docs/KNOWN-ISSUES.md, 2026-12-06). Uses the rtmd exposure time."""
+    it is the "ghosting" of a held close-up (docs/troubleshooting.md). Uses the rtmd exposure time."""
     from .gyro import cache
     from .track import camera_path
     sp = a.get("picture")
@@ -163,7 +161,7 @@ def render(src: str, start: int, n: int, A: np.ndarray, out: Path, fuser=None, g
     radius = fuser.radius if fuser else 0
     if gpu:
         from . import gpu as G
-    frames = io.read_rgb48(src, start, n)
+    frames, say = io.read_rgb48(src, start, n), Progress("rendering", n)
     try:
         for j in range(n + radius):
             if j < n:
@@ -178,6 +176,7 @@ def render(src: str, start: int, n: int, A: np.ndarray, out: Path, fuser=None, g
                 o = fuser.output(t)
                 w.write(G.download(o) if gpu else o)
                 fuser.drop_before(t - radius + 1)
+            say.update(min(j + 1, n))
     except BaseException:
         frames.close()
         try:
@@ -187,23 +186,31 @@ def render(src: str, start: int, n: int, A: np.ndarray, out: Path, fuser=None, g
         raise
     frames.close()
     w.close()
+    say.done()
     if w.count != n:
         raise RuntimeError(f"wrote {w.count} frames, expected {n}")
 
 
-def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options = Options(),
+def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options | None = None,
               log=print, render_video: bool = True) -> dict:
     """Stabilise source frames [in_frame, out_frame) plus handles (clamped at the file's ends) into `out`."""
-    t0 = time.time()
+    t0, opt = time.time(), opt or Options()
+    if out_frame <= in_frame:
+        raise SystemExit(f"--out {out_frame} must be after --in {in_frame} (it is exclusive)")
     clip = probe(src)
+    if clip.frames and in_frame >= clip.frames:
+        raise SystemExit(f"--in {in_frame} is past the end of {src} ({clip.frames} frames)")
     total = clip.frames or out_frame + opt.handles
     start = max(0, in_frame - opt.handles)
     end = min(total, out_frame + opt.handles)
     n = end - start
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    check_disk(out, n, clip)
+    if render_video:
+        check_disk(out, n, clip, opt.min_free_gb)
+    say = Progress("analysing", n)
     a = analyse(src, start, n, opt)
+    say.done()
     held = a["report"].pop("held_blur_steps", None)
     if held is not None:  # count over [in, out) only: the handles aren't seen
         a_, b_ = in_frame - start, out_frame - start
@@ -214,7 +221,7 @@ def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options =
     use_gpu = opt.gpu and _gpu_ok()
     fuser = None
     if render_video:
-        fuser = make_fuser(a["mode"], Options(**{**asdict(opt), "gpu": use_gpu}))
+        fuser = make_fuser(a["mode"], replace(opt, gpu=use_gpu))
         partial = out.with_name(out.stem + ".partial" + out.suffix)
         render(src, start, n, A, partial, fuser, use_gpu, opt.encoder)
         os.replace(partial, out)
@@ -226,14 +233,14 @@ def stabilise(src: str, in_frame: int, out_frame: int, out: Path, opt: Options =
            "options": asdict(opt), "options_key": opt.key(), "version": __version__,
            "output": str(out) if render_video else None}
     out.with_suffix(".json").write_text(json.dumps(rep, indent=1))
-    path_csv(out.with_suffix(".csv"), a, start)
+    path_csv(out.with_suffix(".csv"), a, start, 3840 / clip.width)
     log(f"{out.name}: {a['mode']} zoom {zoom} matched {rep['matched']:.0%} "
         f"fusion {rep['fusion']} in {rep['analysis_s'] + rep['render_s']:.0f}s")
     return rep
 
 
-def path_csv(path: Path, a: dict, start: int) -> None:
-    k = a["k"]
+def path_csv(path: Path, a: dict, start: int, to_4k: float) -> None:
+    k = a["k"] * to_4k
     with path.open("w") as fh:
         fh.write("frame,dx_4k,dy_4k,rot_deg,scale,ecc_corr,matched\n")
         for i, (q, gd, c) in enumerate(zip(a["p"], a["good"], a["corr"])):

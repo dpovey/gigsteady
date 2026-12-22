@@ -11,9 +11,6 @@ import re
 # " Render 18.mov", " Render 3" (Resolve numbers the renders; the extension is the render format's)
 RIP_SUFFIX = re.compile(r"\s+Render\s+\d+(?:\.[A-Za-z0-9]+)?$")
 
-# Short tags used in shot names ("SD_rec210695"); any other angle is its name without spaces.
-TAGS = {"Static Desk": "SD", "Photo Pit": "PP"}
-
 
 def strip_rip(name: str) -> str:
     """The name without a Render in Place suffix."""
@@ -36,7 +33,12 @@ def shows_angle(item_name: str, angle: str) -> bool:
 
 
 def tag(angle: str) -> str:
-    return TAGS.get(angle, angle.replace(" ", ""))
+    """The angle's short form in shot names: initials for a name of two or more whole words ("Balcony Left" -> "BL",
+    so "BL_rec210695"), else the name without spaces ("Cam A" -> "CamA")."""
+    words = angle.split()
+    if len(words) > 1 and all(w.isalpha() and len(w) > 2 for w in words):
+        return "".join(w[0].upper() for w in words)
+    return "".join(words)
 
 
 def item_keys(shots: list[dict]) -> tuple[dict, dict]:

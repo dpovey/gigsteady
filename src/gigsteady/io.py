@@ -17,7 +17,8 @@ from collections.abc import Iterator
 import numpy as np
 
 from .colour import rgb48_to_yuv422p10, yuv422p10_to_rgb48
-from .probe import Clip, frames_to_tc, probe, tc_to_frames
+from . import timecode
+from .probe import Clip, probe
 
 
 def hw_args(clip: Clip) -> list[str]:
@@ -45,9 +46,15 @@ def decode_gray(path: str, start: int, n: int, width: int = 960) -> np.ndarray:
     """Frames [start, start+n) as (n, h, w) uint8 luma at analysis size."""
     clip = probe(path)
     w, h = analysis_size(clip, width)
-    raw = subprocess.run([*_input(clip, start, n), "-vf", f"scale={w}:{h},format=gray",
-                          "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
-    return np.frombuffer(raw, np.uint8).reshape(-1, h, w)
+    out = np.empty((n, h, w), np.uint8)       # read in place: a long shot is held once, not twice
+    buf, got = memoryview(out).cast("B"), 0
+    cmd = [*_input(clip, start, n), "-vf", f"scale={w}:{h},format=gray", "-f", "rawvideo", "-"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as dec:
+        while got < len(buf) and (k := dec.stdout.readinto(buf[got:])):
+            got += k
+    if dec.returncode:
+        raise subprocess.CalledProcessError(dec.returncode, cmd)
+    return out[:got // (w * h)]
 
 
 MATRICES = {"bt709": "bt709", "smpte170m": "smpte170m", "bt470bg": "bt470bg", "bt2020nc": "bt2020", "bt2020c": "bt2020"}
@@ -91,7 +98,7 @@ def read_rgb48(path: str, start: int, n: int, prefetch: int = 4) -> Iterator[np.
                     put(RuntimeError(f"decoder ended at frame {j} of {n} ({path} @ {start})"))
                     return
                 if not put(yuv422p10_to_rgb48(b, clip.width, clip.height, clip.color_range == "pc") if exact
-                           else np.frombuffer(b, np.uint16).reshape(clip.height, clip.width, 3)):
+                           else np.frombuffer(bytearray(b), np.uint16).reshape(clip.height, clip.width, 3)):
                     return
             put(None)
         finally:
@@ -176,7 +183,9 @@ class ProResWriter:
 
 
 def output_timecode(clip: Clip, first_frame: int) -> str | None:
-    """Timecode of source frame `first_frame` (the first frame written), from the clip's start timecode."""
+    """Timecode of source frame `first_frame` (the first frame written), from the clip's start timecode; drop-frame
+    stays drop-frame."""
     if not clip.timecode:
         return None
-    return frames_to_tc(tc_to_frames(clip.timecode, clip.fps) + first_frame, clip.fps)
+    first = timecode.to_frames(clip.timecode, clip.fps) + first_frame
+    return timecode.from_frames(first, clip.fps, timecode.is_drop(clip.timecode))

@@ -1,15 +1,15 @@
 """Gyro calibration pooled over a job's shots of one camera file, so a close-up can be checked against the camera.
 
 Per-shot calibration (fuse.calibrate) fits picture steps to gyro + IBIS. In a close-up the picture follows the
-performer, not the camera, so the fit is poor (When You Were Young A_rec107240: R2 0.42) and the shot is left
-with the picture alone, which pins the performer and moves the background (docs/KNOWN-ISSUES.md, 2026-12-06).
+performer, not the camera, so the fit is poor (R2 0.42 on one guitar close-up) and the shot is left with the picture
+alone, which pins the performer and moves the background.
 The mapping from gyro to image motion depends on the lens and body, not on the shot. Fitting it on the shots
 that track well (own R2 >= MIN_R2) gives the camera's true motion for every shot from that file.
 
 A zoom lens changes the mapping: turning the camera by an angle moves the image in proportion to the focal length.
 The calibration is therefore made at one focal length (f_ref) and scaled per step to the shot's (predict()). Only
 the pitch and yaw part of dx, dy scales. A roll turns the image by the same angle at any focal length, and an IBIS
-shift moves it by the same distance. Files without a focal length, and calibrations from before 0.1.5, aren't scaled.
+shift moves it by the same distance. Files without a focal length aren't scaled.
 
 Batch flow: shot_fit() per shot (one picture-step pass), pool() per source file, written to
 <job>/gyro_cal/<file stem>_<hash>.json; each shot's analysis then reads its file's M (load()).
@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .fuse import calibrate, focal_mm, interval_angles, window
+from .fuse import MIN_CORR, OFFSETS, calibrate, focal_mm, interval_angles, window
 
 MIN_R2 = 0.8          # shots that calibrate a camera file
 MIN_STEPS = 40        # confidently matched steps needed over all calibrating shots
@@ -74,7 +74,7 @@ def shot_fit(src: str, start: int, n: int, fps: Fraction, sp: np.ndarray, good: 
     """The shot's own calibration and, at its best offset, its design rows, picture steps and focal length, for the ok
     steps only. The own fit takes the focal length as constant over the shot."""
     t, g, dI, frame_t = window(src, start, n, fps)
-    Y, ok = sp[1:, :3], np.where(good, corr, 0.0)[1:] >= 0.6
+    Y, ok = sp[1:, :3], np.where(good, corr, 0.0)[1:] >= MIN_CORR
     if ok.sum() < 20 or len(t) < 100:
         return {"r2": 0.0, "steps": int(ok.sum())}
     r2, off, _ = calibrate(t, g, frame_t, dI, Y, ok)
@@ -136,7 +136,7 @@ def fixed_offset(t, g, frame_t, dI, M: np.ndarray, Y: np.ndarray, ok: np.ndarray
     centre: search only centre +- OFFSET_SPAN (the job's offset), since the picture it is fitted on may be mostly
     performer; None searches +-80 ms. s: focal length ratio per step (focal_ratio)."""
     best = None
-    offs = (np.arange(-0.08, 0.0801, 0.002) if centre is None
+    offs = (OFFSETS if centre is None
             else centre + np.arange(-OFFSET_SPAN, OFFSET_SPAN + 1e-9, 0.002))
     for off in offs:
         G = predict(design(t, g, frame_t, dI, off), M, s)

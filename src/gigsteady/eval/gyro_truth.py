@@ -5,10 +5,9 @@ True camera image motion per step = the gyro + IBIS prediction, calibrated per w
 method applies, scored as RMS of that minus its sigma-3 smoothing (the deliberate move), source 4K px.
 Methods: none, gauss (picture), L1 (picture), L1 + gyro. L1 + gyro uses the same gyro as the truth, so its score
 flatters it; the picture-only rows are the fair planner comparison.
-
-Faster than the prototype's eval_gyro_truth.py: each window is decoded once and its picture steps computed once,
-shared by all methods (the prototype ran three full analyses per window in software H.264 decode).
 """
+import argparse
+
 import numpy as np
 
 from .. import io
@@ -40,10 +39,13 @@ def score_window(src: str, start: int, n: int, budget: float = 1.10) -> dict:
     return row
 
 
-def main(argv: list[str]) -> None:
-    src = argv[0]
-    budget = float(argv[argv.index("--budget") + 1]) if "--budget" in argv else 1.10
-    wins = [a for a in argv[1:] if ":" in a]
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="gigsteady dev gyro-truth", description=__doc__.split("\n\n")[0])
+    ap.add_argument("src")
+    ap.add_argument("windows", nargs="+", metavar="START:FRAMES")
+    ap.add_argument("--budget", type=float, default=1.10, help="the crop budget (default %(default)s)")
+    a = ap.parse_args(argv)
+    src, wins, budget = a.src, a.windows, a.budget
     print(f"{'window':>12} {'R2':>5} | {'none':>6} {'gauss':>6} {'L1':>6} {'L1+gyro':>8}   (shake left, 4K px; crop {budget})")
     rows = []
     for w in wins:
@@ -53,3 +55,4 @@ def main(argv: list[str]) -> None:
         print(f"{w:>12} {r['r2']:5.2f} | {r['none']:6.2f} {r['gauss']:6.2f} {r['L1']:6.2f} {r['L1+gyro']:8.2f}", flush=True)
     med = {k: np.median([r[k] for r in rows]) for k in ("none", "gauss", "L1", "L1+gyro")}
     print(f"{'median':>12} {'':5} | {med['none']:6.2f} {med['gauss']:6.2f} {med['L1']:6.2f} {med['L1+gyro']:8.2f}")
+    return 0
