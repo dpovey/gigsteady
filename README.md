@@ -33,10 +33,11 @@ gigsteady stabilise clip.mp4 -o steady.mov                      # the whole clip
 gigsteady stabilise clip.mp4 --in 1200 --out 1350 -o shot.mov   # source frames 1200 to 1349
 ```
 
-gigsteady decides whether the camera was fixed (*lock mode*) or moving (*track mode*) and prints one line when it is done:
+gigsteady decides whether the camera was fixed (*lock mode*) or moving (*track mode*) and prints one line when it is
+done. This one is a 159-frame 4K shot from a shaking desk camera, rendered on a Mac busy with other work:
 
 ```
-shot.mov: lock zoom 1.02 matched 100% fusion {'frames': 200, 'fused': 56, 'pairs': 148} in 95s
+shot.mov: lock zoom 1.025 matched 100% fusion {'frames': 159, 'fused': 42, 'pairs': 105} in 438s
 ```
 
 `zoom` is how far it cropped in, `matched` the share of frames it could register, and `fused` the number of frames it
